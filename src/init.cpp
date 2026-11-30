@@ -61,6 +61,7 @@
 #include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
 #include <node/context.h>
+#include <node/indexes.h>
 #include <node/interface_ui.h>
 #include <node/kernel_notifications.h>
 #include <node/mempool_args.h>
@@ -160,10 +161,12 @@ using node::DEFAULT_PERSIST_MEMPOOL;
 using node::DEFAULT_PRINT_MODIFIED_FEE;
 using node::DEFAULT_STOPATHEIGHT;
 using node::DumpMempool;
+using node::GetBlockFilterIndex;
 using node::ImportBlocks;
 using node::KernelNotifications;
 using node::LoadChainstate;
 using node::LoadMempool;
+using node::MakeIndex;
 using node::MempoolPath;
 using node::NodeContext;
 using node::ShouldPersistMempool;
@@ -392,12 +395,12 @@ void Shutdown(NodeContext& node)
 
     // Stop and delete all indexes only after flushing background callbacks.
     for (auto* index : node.indexes) index->Stop();
-    if (g_txindex) g_txindex.reset();
-    if (g_txospenderindex) g_txospenderindex.reset();
-    if (g_name_hash_index) g_name_hash_index.reset();
-    if (g_coin_stats_index) g_coin_stats_index.reset();
-    DestroyAllBlockFilterIndexes();
-    node.indexes.clear(); // all instances are nullptr now
+    node.indexes.clear();
+    node.txindex.reset();
+    node.txospenderindex.reset();
+    node.name_hash_index.reset();
+    node.coin_stats_index.reset();
+    node.block_filter_indexes.clear();
 
     // Callbacks queued by this final chainstate flush will not run during shutdown
     if (node.chainman) {
@@ -1705,6 +1708,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     PeerManager::Options peerman_opts{};
     ApplyArgsManOptions(args, peerman_opts);
+    peerman_opts.get_block_filter_index = [&node](BlockFilterType filter_type) {
+        return GetBlockFilterIndex(node, filter_type);
+    };
 
     {
         // Read asmap file if configured or embedded asmap data and initialize
@@ -2033,27 +2039,28 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // ********************************************************* Step 8: start indexers
 
     if (args.GetBoolArg("-txindex", DEFAULT_TXINDEX)) {
-        g_txindex = std::make_unique<TxIndex>(interfaces::MakeChain(node), index_cache_sizes.tx_index, false, do_reindex);
-        node.indexes.emplace_back(g_txindex.get());
+        node.txindex = MakeIndex<TxIndex>(interfaces::MakeChain(node), index_cache_sizes.tx_index, /*f_memory=*/false, do_reindex);
+        node.indexes.emplace_back(node.txindex.get());
     }
 
     if (args.GetBoolArg("-txospenderindex", DEFAULT_TXOSPENDERINDEX)) {
-        g_txospenderindex = std::make_unique<TxoSpenderIndex>(interfaces::MakeChain(node), index_cache_sizes.txospender_index, false, do_reindex);
-        node.indexes.emplace_back(g_txospenderindex.get());
+        node.txospenderindex = MakeIndex<TxoSpenderIndex>(interfaces::MakeChain(node), index_cache_sizes.txospender_index, /*f_memory=*/false, do_reindex);
+        node.indexes.emplace_back(node.txospenderindex.get());
     }
     if (gArgs.GetBoolArg("-namehashindex", DEFAULT_NAMEHASHINDEX)) {
-        g_name_hash_index = std::make_unique<NameHashIndex>(interfaces::MakeChain(node), index_cache_sizes.name_hash_index, false, do_reindex);
-        node.indexes.emplace_back(g_name_hash_index.get());
+        node.name_hash_index = MakeIndex<NameHashIndex>(interfaces::MakeChain(node), index_cache_sizes.name_hash_index, false, do_reindex);
+        node.indexes.emplace_back(node.name_hash_index.get());
     }
 
     for (const auto& filter_type : g_enabled_filter_types) {
-        InitBlockFilterIndex([&]{ return interfaces::MakeChain(node); }, filter_type, index_cache_sizes.filter_index, false, do_reindex);
-        node.indexes.emplace_back(GetBlockFilterIndex(filter_type));
+        auto& index{node.block_filter_indexes.emplace_back(
+            MakeIndex<BlockFilterIndex>(interfaces::MakeChain(node), filter_type, index_cache_sizes.filter_index, /*f_memory=*/false, do_reindex))};
+        node.indexes.emplace_back(index.get());
     }
 
     if (args.GetBoolArg("-coinstatsindex", DEFAULT_COINSTATSINDEX)) {
-        g_coin_stats_index = std::make_unique<CoinStatsIndex>(interfaces::MakeChain(node), /*cache_size=*/0, false, do_reindex);
-        node.indexes.emplace_back(g_coin_stats_index.get());
+        node.coin_stats_index = MakeIndex<CoinStatsIndex>(interfaces::MakeChain(node), /*n_cache_size=*/0, /*f_memory=*/false, do_reindex);
+        node.indexes.emplace_back(node.coin_stats_index.get());
     }
 
     // Init indexes
@@ -2197,7 +2204,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     });
 
     /*
-     * Wait for genesis block to be processed. Typically kernel_notifications.m_tip_block
+     * Wait for genesis block to be processed. Typically kernel_notifications.m_state.tip_block
      * has already been set by a call to LoadChainTip() in CompleteChainstateInitialization().
      * But this is skipped if the chainstate doesn't exist yet or is being wiped:
      *

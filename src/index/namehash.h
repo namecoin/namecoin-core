@@ -65,7 +65,4 @@ public:
 
 };
 
-/** The global name-hash index.  May be null.  */
-extern std::unique_ptr<NameHashIndex> g_name_hash_index;
-
 #endif // BITCOIN_INDEX_NAMEHASH_H

@@ -86,5 +86,3 @@ NameHashIndex::FindNamePreimage (const uint256& hash, valtype& name) const
 {
   return db->ReadPreimage (hash, name);
 }
-
-std::unique_ptr<NameHashIndex> g_name_hash_index;

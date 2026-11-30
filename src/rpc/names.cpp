@@ -40,6 +40,8 @@
 #include <memory>
 #include <stdexcept>
 
+using node::NodeContext;
+
 namespace
 {
 
@@ -197,7 +199,7 @@ namespace
  * and also looks up the preimage if we look up by hash.
  */
 valtype
-GetNameForLookup (const UniValue& val, const UniValue& opt)
+GetNameForLookup (const NodeContext& node, const UniValue& val, const UniValue& opt)
 {
   const valtype identifier = DecodeNameFromRPCOrThrow (val, opt);
 
@@ -214,9 +216,9 @@ GetNameForLookup (const UniValue& val, const UniValue& opt)
   if (byHashType == "direct")
     return identifier;
 
-  if (g_name_hash_index == nullptr)
+  if (node.name_hash_index == nullptr)
     throw std::runtime_error ("-namehashindex is not enabled");
-  if (!g_name_hash_index->BlockUntilSyncedToCurrentChain ())
+  if (!node.name_hash_index->BlockUntilSyncedToCurrentChain ())
     throw std::runtime_error ("The name-hash index is not caught up yet");
 
   if (byHashType != "sha256d")
@@ -232,7 +234,7 @@ GetNameForLookup (const UniValue& val, const UniValue& opt)
 
   const uint256 hash(identifier);
   valtype name;
-  if (!g_name_hash_index->FindNamePreimage (hash, name))
+  if (!node.name_hash_index->FindNamePreimage (hash, name))
     {
       std::ostringstream msg;
       msg << "name hash not found: " << hash.GetHex ();
@@ -527,7 +529,8 @@ name_show ()
       },
       [&] (const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
-  auto& chainman = EnsureChainman (EnsureAnyNodeContext (request));
+  const NodeContext& node{EnsureAnyNodeContext(request)};
+  auto& chainman = EnsureChainman (node);
 
   if (chainman.IsInitialBlockDownload ())
     throw JSONRPCError(RPC_CLIENT_IN_INITIAL_DOWNLOAD,
@@ -548,7 +551,7 @@ name_show ()
   if (options.exists("allowExpired"))
     allow_expired = options["allowExpired"].get_bool();
 
-  const valtype name = GetNameForLookup (request.params[0], options);
+  const valtype name = GetNameForLookup (node, request.params[0], options);
 
   CNameData data;
   {
@@ -607,7 +610,8 @@ name_history ()
       },
       [&] (const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
 {
-  auto& chainman = EnsureChainman (EnsureAnyNodeContext (request));
+  const NodeContext& node{EnsureAnyNodeContext(request)};
+  auto& chainman = EnsureChainman (node);
 
   if (!fNameHistory)
     throw std::runtime_error ("-namehistory is not enabled");
@@ -620,7 +624,7 @@ name_history ()
   if (request.params.size () >= 2)
     options = request.params[1].get_obj ();
 
-  const valtype name = GetNameForLookup (request.params[0], options);
+  const valtype name = GetNameForLookup (node, request.params[0], options);
 
   CNameData data;
   CNameHistory history;

@@ -140,7 +140,7 @@ BOOST_AUTO_TEST_CASE (name_taproot_precomputed_data)
 
   CMutableTransaction mtx;
   mtx.vin.resize (1);
-  mtx.vin[0].scriptWitness.stack = {std::vector<unsigned char> (64, 0)};
+  mtx.vin[0].scriptWitness = CScriptWitness ({std::vector<unsigned char>(64)});
 
   PrecomputedTransactionData txdata;
   txdata.Init (mtx, {CTxOut (1000, nameP2TR)});
