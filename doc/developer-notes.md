@@ -364,36 +364,6 @@ You can then use the `-debug=lock` configuration option at bitcoind startup or
 `bitcoin-cli logging '["lock"]'` at runtime to turn on lock contention logging.
 It can be toggled off again with `bitcoin-cli logging [] '["lock"]'`.
 
-### Assertions and Checks
-
-The util file `src/util/check.h` offers helpers to protect against coding and
-internal logic bugs. They must never be used to validate user, network or any
-other input.
-
-* `assert` or `Assert` should be used to document assumptions when any
-  violation would mean that it is not safe to continue program execution. The
-  code is always compiled with assertions enabled.
-   - For example, a nullptr dereference or any other logic bug in validation
-     code means the program code is faulty and must terminate immediately.
-* `CHECK_NONFATAL` should be used for recoverable internal logic bugs. On
-  failure, it will throw an exception, which can be caught to recover from the
-  error.
-   - For example, a nullptr dereference or any other logic bug in RPC code
-     means that the RPC code is faulty and cannot be executed. However, the
-     logic bug can be shown to the user and the program can continue to run.
-* `Assume` should be used to document assumptions when program execution can
-  safely continue even if the assumption is violated. In debug builds it
-  behaves like `Assert`/`assert` to notify developers and testers about
-  nonfatal errors. In production it doesn't warn or log anything, though the
-  expression is always evaluated. However, if the compiler can prove that
-  an expression inside `Assume` is side-effect-free, it may optimize the call away,
-  skipping its evaluation in production. This enables a lower-cost way of
-  making explicit statements about the code, aiding review.
-   - For example it can be assumed that a variable is only initialized once,
-     but a failed assumption does not result in a fatal bug. A failed
-     assumption may or may not result in a slightly degraded user experience,
-     but it is safe to continue program execution.
-
 ### Compiling for test coverage
 
 #### Using LCOV
@@ -693,6 +663,40 @@ Test placement depends on existing coverage and the type of change:
   change with `TODO` comments so they are not mistaken for intended behavior.
   Remove the comments when updating those assertions in the behavior-changing
   commit.
+
+## Assertions and Checks
+
+The util file `src/util/check.h` offers helpers to protect against coding and
+internal logic bugs. They must never be used to validate user, network or any
+other input.
+
+* `assert` or `Assert` should be used to document assumptions when any
+  violation would mean that it is not safe to continue program execution. The
+  code is always compiled with assertions enabled.
+   - For example, a nullptr dereference or any other logic bug in validation
+     code means the program code is faulty and must terminate immediately.
+* `CHECK_NONFATAL` should be used for recoverable internal logic bugs. On
+  failure, it will throw an exception, which can be caught to recover from the
+  error.
+   - For example, a nullptr dereference or any other logic bug in RPC code
+     means that the RPC code is faulty and cannot be executed. However, the
+     logic bug can be shown to the user and the program can continue to run.
+* `Assume` should be used to document assumptions when program execution can
+  safely continue even if the assumption is violated. In debug builds it
+  behaves like `Assert`/`assert` to notify developers and testers about
+  nonfatal errors. In production it doesn't warn or log anything, though the
+  expression is always evaluated. However, if the compiler can prove that
+  an expression inside `Assume` is side-effect-free, it may optimize the call away,
+  skipping its evaluation in production. This enables a lower-cost way of
+  making explicit statements about the code, aiding review.
+   - For example it can be assumed that a variable is only initialized once,
+     but a failed assumption does not result in a fatal bug. A failed
+     assumption may or may not result in a slightly degraded user experience,
+     but it is safe to continue program execution.
+* `AssertUnreachable()` should be used to mark code that can never be reached,
+  for example after a `switch` that handles every enum value. Like `Assert`, it
+  aborts if it is reached. `NONFATAL_UNREACHABLE()` is the counterpart for code
+  where `CHECK_NONFATAL` would be used.
 
 ## Locking/mutex usage notes
 
@@ -1237,8 +1241,10 @@ what data is returned from LevelDB queries.
 
 For reformatting and refactoring commits where the changes can be easily automated using a bash script, we use
 scripted-diff commits. The bash script is included in the commit message and our CI job checks that
-the result of the script is identical to the commit. This aids reviewers since they can verify that the script
-does exactly what it is supposed to do. It is also helpful for rebasing (since the same script can just be re-run
+the result of the script is identical to the commit. This aids quality assurance, because reviewers
+can (and should) review the same change from two angles: both the script and the code change itself.
+Reviewers should reject a script which is too complicated or which does not increase confidence in a change.
+It is also helpful for rebasing (since the same script can just be re-run
 on the new master commit).
 
 To create a scripted-diff:
@@ -1264,13 +1270,9 @@ test/lint/commit-script-check.sh origin/master..HEAD
 If you need to replace in multiple files, prefer `git ls-files` to `find` or globbing, and `git grep` to `grep`, to
 avoid changing files that are not under version control.
 
-For efficient replacement scripts, reduce the selection to the files that potentially need to be modified, so for
-example, instead of a blanket `git ls-files src | xargs sed -i s/apple/orange/`, use
-`git grep -l apple src | xargs sed -i s/apple/orange/`.
-
 Also, it is good to keep the selection of files as specific as possible — for example, replace only in directories where
-you expect replacements — because it reduces the risk that a rebase of your commit by re-running the script will
-introduce accidental changes.
+you expect replacements: `git grep -l apple src | xargs sed -i s/apple/orange/` — because it reduces the risk that a
+rebase of your commit by re-running the script will introduce accidental changes.
 
 Some good examples of scripted-diff:
 

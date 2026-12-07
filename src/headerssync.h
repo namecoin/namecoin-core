@@ -222,7 +222,6 @@ private:
     /** Return a set of headers that satisfy our proof-of-work threshold */
     std::vector<CBlockHeader> PopHeadersReadyForAcceptance();
 
-private:
     /** NodeId of the peer (used for log messages) **/
     const NodeId m_id;
 

@@ -27,7 +27,7 @@ public:
 
     void openWithPSBT(PartiallySignedTransaction psbtx);
 
-public Q_SLOTS:
+public Q_SLOTS: // NOLINT(readability-redundant-access-specifiers)
     void signTransaction();
     void broadcastTransaction();
     void copyToClipboard();
@@ -45,7 +45,7 @@ private:
         Error
     };
 
-    size_t couldSignInputs(const PartiallySignedTransaction &psbtx);
+    size_t couldSignInputs();
     void updateTransactionDisplay();
     QString renderTransaction(const PartiallySignedTransaction &psbtx);
     void showStatus(const QString &msg, StatusLevel level);
