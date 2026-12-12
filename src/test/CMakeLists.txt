@@ -66,6 +66,7 @@ add_executable(test_namecoin
   minisketch_tests.cpp
   multisig_tests.cpp
   name_tests.cpp
+  name_state_commitment_tests.cpp
   name_applications_tests.cpp
   name_mempool_tests.cpp
   bip328_tests.cpp
@@ -158,6 +159,7 @@ target_json_data_sources(test_namecoin
   data/blockfilters.json
   data/key_io_invalid.json
   data/key_io_valid.json
+  data/name_state_radix_vectors.json
   data/script_tests.json
   data/sighash.json
   data/siphash.json
