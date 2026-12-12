@@ -4,6 +4,7 @@
 
 #include <names/state_commitment.h>
 
+#include <hash.h>
 #include <test/data/name_state_radix_vectors.json.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
@@ -357,6 +358,200 @@ BOOST_AUTO_TEST_CASE(boundary_depth_and_256_internal_frames)
         deep.GetRoot(), right, *deep_proof, last_bit)};
     BOOST_REQUIRE(deep_result);
     BOOST_CHECK(deep_result->status == ProofStatus::INCLUSION);
+}
+
+namespace
+{
+
+void TestAppendU16(std::vector<unsigned char>& out, uint16_t value)
+{
+    out.push_back(value);
+    out.push_back(value >> 8);
+}
+
+void TestAppendU32(std::vector<unsigned char>& out, uint32_t value)
+{
+    for (unsigned i{0}; i < 4; ++i) out.push_back(value >> (8 * i));
+}
+
+void TestAppendHash(std::vector<unsigned char>& out, const uint256& hash)
+{
+    out.insert(out.end(), hash.begin(), hash.end());
+}
+
+uint256 TestTaggedHash(const char (&tag)[9], const std::vector<unsigned char>& body)
+{
+    CHash256 hasher;
+    hasher.Write({reinterpret_cast<const unsigned char*>(tag), 8});
+    hasher.Write(body);
+    uint256 result;
+    hasher.Finalize(result);
+    return result;
+}
+
+bool TestKeyBit(const uint256& key, unsigned depth)
+{
+    return (key.begin()[depth / 8] & (0x80U >> (depth % 8))) != 0;
+}
+
+using ReferenceEntries = std::vector<std::pair<RawName, Record>>;
+using ReferenceGroups = std::map<uint256, ReferenceEntries>;
+
+uint256 ReferenceLeafHash(const uint256& key, ReferenceEntries entries)
+{
+    std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+        return a.first < b.first;
+    });
+    std::vector<unsigned char> body;
+    TestAppendHash(body, key);
+    TestAppendU32(body, entries.size());
+    for (const auto& [name, record] : entries) {
+        TestAppendU32(body, name.size());
+        body.insert(body.end(), name.begin(), name.end());
+        TestAppendHash(body, name_state::HashRecord(record));
+    }
+    return TestTaggedHash("NMC1LEAF", body);
+}
+
+uint256 ReferenceExtensionHash(const std::vector<bool>& prefix, const uint256& child)
+{
+    std::vector<unsigned char> packed((prefix.size() + 7) / 8, 0);
+    for (size_t i{0}; i < prefix.size(); ++i) {
+        if (prefix[i]) packed[i / 8] |= 0x80U >> (i % 8);
+    }
+    std::vector<unsigned char> body;
+    TestAppendU16(body, prefix.size());
+    body.insert(body.end(), packed.begin(), packed.end());
+    TestAppendHash(body, child);
+    return TestTaggedHash("NMC1EXTN", body);
+}
+
+uint256 ReferenceBranchHash(const uint256& left, const uint256& right)
+{
+    std::vector<unsigned char> body;
+    TestAppendHash(body, left);
+    TestAppendHash(body, right);
+    return TestTaggedHash("NMC1BRCH", body);
+}
+
+uint256 ReferenceRoot(
+    const std::map<RawName, Record>& values, const KeyFunction& key_function)
+{
+    if (values.empty()) return uint256::ZERO;
+    ReferenceGroups groups;
+    for (const auto& [name, record] : values) {
+        groups[key_function(name)].emplace_back(name, record);
+    }
+
+    std::function<uint256(const ReferenceGroups&, unsigned)> build;
+    build = [&](const ReferenceGroups& level, unsigned depth) -> uint256 {
+        if (level.size() == 1) return ReferenceLeafHash(level.begin()->first, level.begin()->second);
+        const auto first{level.begin()->first};
+        const auto last{level.rbegin()->first};
+        unsigned split{depth};
+        while (TestKeyBit(first, split) == TestKeyBit(last, split)) ++split;
+
+        ReferenceGroups left, right;
+        for (const auto& [key, entries] : level) {
+            (TestKeyBit(key, split) ? right : left).emplace(key, entries);
+        }
+        const uint256 left_hash{build(left, split + 1)};
+        const uint256 right_hash{build(right, split + 1)};
+        const uint256 branch{ReferenceBranchHash(left_hash, right_hash)};
+        if (split == depth) return branch;
+
+        std::vector<bool> prefix;
+        for (unsigned i{depth}; i < split; ++i) prefix.push_back(TestKeyBit(first, i));
+        return ReferenceExtensionHash(prefix, branch);
+    };
+    return build(groups, 0);
+}
+
+uint256 DifferentialTestKey(std::span<const unsigned char> name)
+{
+    // Sixteen keys force both long common prefixes and many collision buckets.
+    uint256 key;
+    if (!name.empty()) key.begin()[0] = name[0] & 0x0f;
+    return key;
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(naive_map_differential_randomized)
+{
+    std::mt19937 rng{0x4e4d4331};
+    std::vector<RawName> names;
+    for (unsigned i{0}; i < 48; ++i) {
+        names.push_back(RawName{
+            static_cast<unsigned char>(i),
+            static_cast<unsigned char>(i * 37),
+            static_cast<unsigned char>(rng())});
+    }
+
+    for (unsigned round{0}; round < 16; ++round) {
+        std::map<RawName, Record> expected;
+        RadixTree tree{DifferentialTestKey};
+        for (unsigned operation{0}; operation < 80; ++operation) {
+            const auto& name{names[rng() % names.size()]};
+            BOOST_TEST_CONTEXT(
+                "round " << round << ", operation " << operation
+                         << ", name " << HexStr(name)) {
+                if (rng() % 100 < 60) {
+                    const Record record{MakeRecord(rng() % 10000)};
+                    BOOST_REQUIRE(tree.Set(name, record));
+                    expected[name] = record;
+                } else {
+                    const bool present{expected.erase(name) != 0};
+                    BOOST_CHECK_EQUAL(tree.Erase(name), present);
+                }
+
+                BOOST_REQUIRE_EQUAL(tree.Size(), expected.size());
+                const auto expected_it{expected.find(name)};
+                const auto actual{tree.Find(name)};
+                BOOST_REQUIRE_EQUAL(actual.has_value(), expected_it != expected.end());
+                if (expected_it != expected.end()) BOOST_CHECK(*actual == expected_it->second);
+
+                const uint256 expected_root{ReferenceRoot(expected, DifferentialTestKey)};
+                BOOST_REQUIRE_EQUAL(tree.GetRoot().GetHex(), expected_root.GetHex());
+                const auto proof{tree.CreateProof(name)};
+                BOOST_REQUIRE(proof);
+                const auto result{name_state::VerifyProof(
+                    expected_root, name, *proof, DifferentialTestKey)};
+                BOOST_REQUIRE(result);
+                BOOST_REQUIRE_EQUAL(
+                    result->status == ProofStatus::INCLUSION,
+                    expected_it != expected.end());
+                if (expected_it != expected.end()) {
+                    BOOST_REQUIRE(result->record);
+                    BOOST_CHECK(*result->record == expected_it->second);
+                } else {
+                    BOOST_CHECK(!result->record);
+                }
+            }
+        }
+
+        std::vector<std::pair<RawName, Record>> entries{
+            expected.begin(), expected.end()};
+        std::shuffle(entries.begin(), entries.end(), rng);
+        RadixTree rebuilt{DifferentialTestKey};
+        for (const auto& [name, record] : entries) BOOST_REQUIRE(rebuilt.Set(name, record));
+        BOOST_CHECK_EQUAL(
+            rebuilt.GetRoot().GetHex(), tree.GetRoot().GetHex());
+
+        std::shuffle(entries.begin(), entries.end(), rng);
+        auto remaining{expected};
+        for (const auto& [name, record] : entries) {
+            BOOST_TEST_CONTEXT("final deletion, round " << round << ", name " << HexStr(name)) {
+                BOOST_REQUIRE(tree.Erase(name));
+                remaining.erase(name);
+                BOOST_CHECK_EQUAL(
+                    tree.GetRoot().GetHex(),
+                    ReferenceRoot(remaining, DifferentialTestKey).GetHex());
+            }
+        }
+        BOOST_CHECK(tree.Empty());
+        BOOST_CHECK(tree.GetRoot().IsNull());
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
