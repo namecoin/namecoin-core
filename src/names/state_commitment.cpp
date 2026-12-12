@@ -464,7 +464,19 @@ bool RadixTree::Erase(const RawName& raw_name)
             auto selected{erase(right ? node->right : node->left, depth + 1)};
             if (!erased || selected == (right ? node->right : node->left)) return node;
             const auto& other{right ? node->left : node->right};
-            if (!selected) return other;
+            if (!selected) {
+                if (other->kind == NodeKind::LEAF) return other;
+
+                // Collapsing the branch must retain the bit that selected the
+                // surviving child.  Leaves absorb it implicitly; extensions
+                // and branches need an explicit path bit at this depth.
+                std::vector<bool> prefix{!right};
+                if (other->kind == NodeKind::EXTENSION) {
+                    prefix.insert(prefix.end(), other->prefix.begin(), other->prefix.end());
+                    return MakeExtension(std::move(prefix), other->child);
+                }
+                return MakeExtension(std::move(prefix), other);
+            }
             return right ? MakeBranch(other, selected) : MakeBranch(selected, other);
         }
         }
