@@ -108,12 +108,12 @@ BOOST_AUTO_TEST_CASE(independent_python_vectors)
                 const Record record{ReadRecord(entry["record"])};
                 BOOST_REQUIRE(tree.Set(name, record));
                 BOOST_REQUIRE(tree.Find(name));
-                BOOST_CHECK_EQUAL(*tree.Find(name), record);
+                BOOST_CHECK(*tree.Find(name) == record);
             }
             BOOST_CHECK_EQUAL(tree.Size(), vector["entries"].size());
 
             const uint256 expected_root{HashFromRawHex(vector["root"].get_str())};
-            BOOST_CHECK_EQUAL(tree.GetRoot(), expected_root);
+            BOOST_CHECK_EQUAL(tree.GetRoot().GetHex(), expected_root.GetHex());
             BOOST_CHECK_EQUAL(tree.GetRoot().GetHex(), vector["root_display"].get_str());
 
             const RawName query{FromHex(vector["query"].get_str())};
@@ -133,7 +133,7 @@ BOOST_AUTO_TEST_CASE(independent_python_vectors)
                 bool found{false};
                 for (const auto& entry : vector["entries"].getValues()) {
                     if (entry["name"].get_str() == vector["query"].get_str()) {
-                        BOOST_CHECK_EQUAL(*result->record, ReadRecord(entry["record"]));
+                        BOOST_CHECK(*result->record == ReadRecord(entry["record"]));
                         found = true;
                     }
                 }
@@ -155,12 +155,12 @@ BOOST_AUTO_TEST_CASE(raw_key_and_record_order)
     const auto proof_bytes{FromHex(vector["proof"].get_str())};
 
     const uint256 expected_key{std::span<const unsigned char>{proof_bytes}.subspan(4, 32)};
-    BOOST_CHECK_EQUAL(name_state::KeyForName(name), expected_key);
+    BOOST_CHECK_EQUAL(name_state::KeyForName(name).GetHex(), expected_key.GetHex());
 
     const size_t name_size{name.size()};
     const uint256 expected_record_hash{
         std::span<const unsigned char>{proof_bytes}.subspan(4 + 32 + 4 + 4 + name_size, 32)};
-    BOOST_CHECK_EQUAL(name_state::HashRecord(record), expected_record_hash);
+    BOOST_CHECK_EQUAL(name_state::HashRecord(record).GetHex(), expected_record_hash.GetHex());
 
     // Raw txid bytes are 00..1f, while Core display reverses them.
     BOOST_CHECK_EQUAL(
@@ -187,16 +187,16 @@ BOOST_AUTO_TEST_CASE(insertion_deletion_permutations_and_snapshots)
         std::shuffle(order.begin(), order.end(), rng);
         RadixTree tree;
         for (const unsigned i : order) BOOST_REQUIRE(tree.Set(names[i], records[i]));
-        BOOST_CHECK_EQUAL(tree.GetRoot(), baseline.GetRoot());
+        BOOST_CHECK_EQUAL(tree.GetRoot().GetHex(), baseline.GetRoot().GetHex());
     }
 
     const uint256 snapshot_root{baseline.GetRoot()};
     RadixTree snapshot{baseline};
     for (unsigned i{0}; i < 24; ++i) BOOST_REQUIRE(baseline.Set(names[i], MakeRecord(100 + i)));
-    BOOST_CHECK_EQUAL(snapshot.GetRoot(), snapshot_root);
+    BOOST_CHECK_EQUAL(snapshot.GetRoot().GetHex(), snapshot_root.GetHex());
     BOOST_CHECK_EQUAL(snapshot.Size(), 24U);
-    BOOST_CHECK_EQUAL(*snapshot.Find(names[0]), records[0]);
-    BOOST_CHECK_NE(baseline.GetRoot(), snapshot.GetRoot());
+    BOOST_CHECK(*snapshot.Find(names[0]) == records[0]);
+    BOOST_CHECK_NE(baseline.GetRoot().GetHex(), snapshot.GetRoot().GetHex());
 
     std::vector<RawName> obsolete;
     for (unsigned i{0}; i < 12; ++i) obsolete.push_back(MakeName(100 + i));
@@ -207,13 +207,13 @@ BOOST_AUTO_TEST_CASE(insertion_deletion_permutations_and_snapshots)
         RadixTree tree{snapshot};
         for (const auto& name : obsolete) BOOST_REQUIRE(tree.Set(name, MakeRecord(200)));
         for (const unsigned i : deletion_order) BOOST_REQUIRE(tree.Erase(obsolete[i]));
-        BOOST_CHECK_EQUAL(tree.GetRoot(), snapshot_root);
+        BOOST_CHECK_EQUAL(tree.GetRoot().GetHex(), snapshot_root.GetHex());
         BOOST_CHECK_EQUAL(tree.Size(), 24U);
     }
 
     const auto unchanged{snapshot.GetRoot()};
     BOOST_CHECK(!snapshot.Erase(MakeName(999)));
-    BOOST_CHECK_EQUAL(snapshot.GetRoot(), unchanged);
+    BOOST_CHECK_EQUAL(snapshot.GetRoot().GetHex(), unchanged.GetHex());
     for (const auto& name : names) BOOST_REQUIRE(snapshot.Erase(name));
     BOOST_CHECK(snapshot.Empty());
     BOOST_CHECK(snapshot.GetRoot().IsNull());
@@ -269,7 +269,7 @@ BOOST_AUTO_TEST_CASE(every_absence_terminal_and_collision_buckets)
         const auto result{Verify(collisions, collision_names[i], *proof, true)};
         BOOST_REQUIRE(result);
         BOOST_CHECK(result->status == ProofStatus::INCLUSION);
-        BOOST_CHECK_EQUAL(*result->record, MakeRecord(i));
+        BOOST_CHECK(*result->record == MakeRecord(i));
     }
 
     const RawName absent{0x02};
@@ -283,11 +283,11 @@ BOOST_AUTO_TEST_CASE(every_absence_terminal_and_collision_buckets)
 
     const auto bucket_root{collisions.GetRoot()};
     BOOST_REQUIRE(collisions.Erase(collision_names[0]));
-    BOOST_CHECK_NE(collisions.GetRoot(), bucket_root);
+    BOOST_CHECK_NE(collisions.GetRoot().GetHex(), bucket_root.GetHex());
     RadixTree remaining{ZeroKey};
     BOOST_REQUIRE(remaining.Set(collision_names[2], MakeRecord(2)));
     BOOST_REQUIRE(remaining.Set(collision_names[1], MakeRecord(1)));
-    BOOST_CHECK_EQUAL(collisions.GetRoot(), remaining.GetRoot());
+    BOOST_CHECK_EQUAL(collisions.GetRoot().GetHex(), remaining.GetRoot().GetHex());
 }
 
 BOOST_AUTO_TEST_CASE(boundary_depth_and_256_internal_frames)
@@ -319,14 +319,14 @@ BOOST_AUTO_TEST_CASE(boundary_depth_and_256_internal_frames)
     const auto result{name_state::VerifyProof(tree.GetRoot(), target, *proof, keys)};
     BOOST_REQUIRE(result);
     BOOST_CHECK(result->status == ProofStatus::INCLUSION);
-    BOOST_CHECK_EQUAL(*result->record, MakeRecord(255));
+    BOOST_CHECK(*result->record == MakeRecord(255));
 
     for (int depth{255}; depth >= 0; --depth) {
         BOOST_REQUIRE(tree.Erase(RawName{0, static_cast<unsigned char>(depth)}));
     }
     RadixTree single{keys};
     BOOST_REQUIRE(single.Set(target, MakeRecord(255)));
-    BOOST_CHECK_EQUAL(tree.GetRoot(), single.GetRoot());
+    BOOST_CHECK_EQUAL(tree.GetRoot().GetHex(), single.GetRoot().GetHex());
 
     // Two keys differing only at bit 255 use a 255-bit extension, a branch,
     // and a leaf at depth 256 without exceeding the two-frame path.
