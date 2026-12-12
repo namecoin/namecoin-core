@@ -93,10 +93,46 @@ unavailable proofs are resource failures, never absence.  Verifiers must check
 all lengths against remaining input before allocating or reading and must
 consume the entire proof.
 
-## Scope boundary
+## Experimental Core integration
 
-This module does not compute `Active(H)`, connect blocks, persist snapshots,
-create coinbase commitments, expose RPC, or integrate Electrum clients.  Those
-are separate milestones.  A verified absence concerns only one authenticated
-active-state snapshot; it is not a claim about historical registration,
-mempool state, censorship, or currentness outside that snapshot.
+The integration branch also prototypes block validation and mining for a
+**delayed** active-name root.  Activation is disabled on every network by
+default.  Regtest may opt in with `-namestateactivationheight=A`, where
+`A >= 1`; the option is rejected on other networks.  No mainnet or public
+testnet deployment is proposed here.
+
+For an activated block at height `H`, the coinbase must contain exactly one
+zero-value output whose script is a direct-push, 39-byte
+`OP_RETURN "NMC1" || 0x01 || R(H-1)`.  The output may occur at any coinbase
+position.  A direct-push NMC1 prefix selects the validation family: duplicates,
+nonzero values, unsupported versions, wrong lengths, trailing opcodes, and a
+wrong parent root are invalid.  Noncanonical `PUSHDATA1/2/4` lookalikes are
+unrelated outputs, not NMC1 commitments.
+
+`Active(H)` is Core's complete name view after `ConnectBlock(H)`, with
+records logically expired at `H+1` omitted.  Thus `R(H)` includes all name
+transactions in block `H` and the `ExpireNames(H+1)` boundary.  A name whose
+RPC result has `expires_in == 1` is still RPC-active but is already excluded
+from the next block's commitment.  Parent roots are recomputed before the
+current block's transactions and before the `fJustCheck` return.
+
+Mining regenerates exactly one NMC1 output when the transaction set changes.
+`getblocktemplate` exposes its script separately as
+`name_state_commitment`; mining IPC carries it with the existing required
+outputs.  AuxPoW reuses the complete cached template and attaches only the
+proof on submission.
+
+## Remaining scope boundaries
+
+This is a deliberately **full-scan, in-memory prototype**.  Every activated
+validation or template call reconstructs the radix tree from Core's name view.
+It has no incremental/persistent root snapshots, proof-serving RPC, ElectrumX
+or Electrum-NMC integration, production retention/GC policy, or mainnet-scale
+benchmark.  Reorg and restart behavior is tested by deterministic recomputation,
+not by a separate persistent commitment store.
+
+Late-upgrade recovery, interrupted-write/crash recovery, pruning, assumeutxo,
+archive proof availability, and production activation require separate design
+and verification.  A verified inclusion or absence concerns only one
+authenticated active-state snapshot; it is not a claim about historical
+registration, mempool state, censorship, or currentness outside that snapshot.
