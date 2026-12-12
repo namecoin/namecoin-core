@@ -487,4 +487,414 @@ std::optional<Record> RadixTree::Find(const RawName& raw_name) const
     return entry->record;
 }
 
+namespace
+{
+
+struct ProofFrame
+{
+    NodeKind kind;
+    unsigned depth;
+    std::vector<bool> prefix;
+    uint256 child_hash;
+    uint256 sibling_hash;
+};
+
+class ProofReader
+{
+private:
+    std::span<const unsigned char> m_data;
+    size_t m_pos{0};
+
+public:
+    explicit ProofReader(std::span<const unsigned char> data) : m_data{data} {}
+
+    size_t Remaining() const { return m_data.size() - m_pos; }
+    bool Done() const { return m_pos == m_data.size(); }
+
+    bool ReadBytes(size_t size, std::span<const unsigned char>& out)
+    {
+        if (size > Remaining()) return false;
+        out = m_data.subspan(m_pos, size);
+        m_pos += size;
+        return true;
+    }
+
+    bool ReadU8(uint8_t& value)
+    {
+        std::span<const unsigned char> bytes;
+        if (!ReadBytes(1, bytes)) return false;
+        value = bytes[0];
+        return true;
+    }
+
+    bool ReadU16(uint16_t& value)
+    {
+        std::span<const unsigned char> bytes;
+        if (!ReadBytes(2, bytes)) return false;
+        value = static_cast<uint16_t>(bytes[0])
+                | (static_cast<uint16_t>(bytes[1]) << 8);
+        return true;
+    }
+
+    bool ReadU32(uint32_t& value)
+    {
+        std::span<const unsigned char> bytes;
+        if (!ReadBytes(4, bytes)) return false;
+        value = ReadLE32(bytes.data());
+        return true;
+    }
+
+    bool ReadHash(uint256& value)
+    {
+        std::span<const unsigned char> bytes;
+        if (!ReadBytes(32, bytes)) return false;
+        value = uint256{bytes};
+        return true;
+    }
+};
+
+std::optional<std::vector<bool>> UnpackPrefix(
+    uint16_t bit_length, std::span<const unsigned char> packed)
+{
+    if (bit_length == 0 || packed.size() != (bit_length + 7U) / 8U) {
+        return std::nullopt;
+    }
+    if (bit_length % 8 != 0) {
+        const unsigned unused{8 - bit_length % 8};
+        const unsigned char mask{(1U << unused) - 1U};
+        if ((packed.back() & mask) != 0) return std::nullopt;
+    }
+
+    std::vector<bool> bits;
+    bits.reserve(bit_length);
+    for (unsigned i{0}; i < bit_length; ++i) {
+        bits.push_back((packed[i / 8] & (0x80U >> (i % 8))) != 0);
+    }
+    return bits;
+}
+
+std::optional<Record> ParseRecordBody(
+    std::span<const unsigned char> body, const uint256& expected_hash)
+{
+    if (HashRecordBody(body) != expected_hash) return std::nullopt;
+    ProofReader reader{body};
+    Record record;
+    uint32_t update_height;
+    std::span<const unsigned char> txid_bytes;
+    uint32_t vout;
+    uint32_t value_size;
+    uint32_t script_size;
+    std::span<const unsigned char> value;
+    std::span<const unsigned char> script;
+    if (!reader.ReadU32(update_height)
+        || !reader.ReadBytes(32, txid_bytes)
+        || !reader.ReadU32(vout)
+        || !reader.ReadU32(value_size)
+        || !reader.ReadBytes(value_size, value)
+        || !reader.ReadU32(script_size)
+        || !reader.ReadBytes(script_size, script)
+        || !reader.Done()) {
+        return std::nullopt;
+    }
+
+    record.update_height = update_height;
+    record.update_outpoint = COutPoint{
+        Txid::FromUint256(uint256{txid_bytes}), vout};
+    record.value.assign(value.begin(), value.end());
+    record.owner_script.assign(script.begin(), script.end());
+    return record;
+}
+
+} // anonymous namespace
+
+std::optional<std::vector<unsigned char>> RadixTree::CreateProof(
+    const RawName& raw_name) const
+{
+    if (raw_name.size() > std::numeric_limits<uint32_t>::max()) {
+        return std::nullopt;
+    }
+
+    std::vector<unsigned char> out{1, 0, 0, 0};
+    if (!m_root) return out;
+
+    const uint256 requested_key{m_key_function(raw_name)};
+    std::vector<ProofFrame> frames;
+    NodePtr terminal;
+    uint8_t terminal_kind{2};
+    unsigned depth{0};
+    NodePtr node{m_root};
+
+    while (node) {
+        switch (node->kind) {
+        case NodeKind::LEAF:
+            terminal = node;
+            node.reset();
+            break;
+        case NodeKind::EXTENSION: {
+            ProofFrame frame;
+            frame.kind = NodeKind::EXTENSION;
+            frame.depth = depth;
+            frame.prefix = node->prefix;
+            frame.child_hash = node->child->hash;
+            frames.push_back(std::move(frame));
+            depth += node->prefix.size();
+            if (!MatchesPrefix(requested_key, depth - node->prefix.size(), node->prefix)) {
+                terminal_kind = 1;
+                node.reset();
+            } else {
+                node = node->child;
+            }
+            break;
+        }
+        case NodeKind::BRANCH: {
+            assert(depth < 256);
+            const bool right{KeyBit(requested_key, depth)};
+            ProofFrame frame;
+            frame.kind = NodeKind::BRANCH;
+            frame.depth = depth;
+            frame.sibling_hash = right ? node->left->hash : node->right->hash;
+            frames.push_back(std::move(frame));
+            node = right ? node->right : node->left;
+            ++depth;
+            break;
+        }
+        }
+    }
+
+    if (frames.size() > 256) return std::nullopt;
+    out[1] = terminal_kind;
+    out[2] = static_cast<unsigned char>(frames.size());
+    out[3] = static_cast<unsigned char>(frames.size() >> 8);
+
+    size_t encoded_size{4};
+    for (const auto& frame : frames) {
+        encoded_size += frame.kind == NodeKind::BRANCH
+                            ? 33
+                            : 35 + (frame.prefix.size() + 7) / 8;
+    }
+
+    const BucketEntry* included{nullptr};
+    if (terminal) {
+        size_t leaf_size{32 + 4};
+        for (const auto& entry : terminal->bucket) {
+            if (entry.name.size() > MAX_PROOF_BYTES) return std::nullopt;
+            leaf_size += 4 + entry.name.size() + 32;
+            if (leaf_size > MAX_PROOF_BYTES) return std::nullopt;
+        }
+        encoded_size += leaf_size;
+
+        if (terminal->key == requested_key) {
+            const auto it{std::lower_bound(
+                terminal->bucket.begin(), terminal->bucket.end(), raw_name,
+                [](const BucketEntry& entry, const RawName& value) {
+                    return entry.name < value;
+                })};
+            if (it != terminal->bucket.end() && it->name == raw_name) {
+                included = &*it;
+                const auto body_size{RecordBodySize(included->record)};
+                if (!body_size || *body_size > MAX_PROOF_BYTES) return std::nullopt;
+                encoded_size += 4 + *body_size;
+            }
+        }
+    }
+    if (encoded_size > MAX_PROOF_BYTES) return std::nullopt;
+    out.reserve(encoded_size);
+
+    for (const auto& frame : frames) {
+        if (frame.kind == NodeKind::BRANCH) {
+            out.push_back(0);
+            AppendHash(out, frame.sibling_hash);
+        } else {
+            out.push_back(1);
+            AppendU16(out, static_cast<uint16_t>(frame.prefix.size()));
+            const auto packed{PackBits(frame.prefix)};
+            out.insert(out.end(), packed.begin(), packed.end());
+            AppendHash(out, frame.child_hash);
+        }
+    }
+
+    if (terminal) {
+        const auto leaf{SerializeLeaf(terminal->key, terminal->bucket)};
+        out.insert(out.end(), leaf.begin(), leaf.end());
+        if (included) {
+            const auto body{SerializeRecordBody(included->record)};
+            AppendU32(out, static_cast<uint32_t>(body.size()));
+            out.insert(out.end(), body.begin(), body.end());
+        }
+    }
+
+    assert(out.size() == encoded_size);
+    return out;
+}
+
+std::optional<ProofResult> VerifyProof(
+    const uint256& expected_root, const RawName& raw_name,
+    std::span<const unsigned char> proof, KeyFunction key_function)
+{
+    if (proof.size() > MAX_PROOF_BYTES || raw_name.size() > std::numeric_limits<uint32_t>::max()) {
+        return std::nullopt;
+    }
+    if (!key_function) key_function = KeyForName;
+    const uint256 requested_key{key_function(raw_name)};
+
+    ProofReader reader{proof};
+    uint8_t version;
+    uint8_t terminal_kind;
+    uint16_t frame_count;
+    if (!reader.ReadU8(version) || !reader.ReadU8(terminal_kind)
+        || !reader.ReadU16(frame_count)) {
+        return std::nullopt;
+    }
+    if (version != 1 || terminal_kind > 2 || frame_count > 256) {
+        return std::nullopt;
+    }
+    if (terminal_kind == 0) {
+        if (frame_count != 0 || !reader.Done() || !expected_root.IsNull()) {
+            return std::nullopt;
+        }
+        return ProofResult{ProofStatus::ABSENCE, std::nullopt};
+    }
+
+    std::vector<ProofFrame> frames;
+    frames.reserve(frame_count);
+    unsigned depth{0};
+    bool previous_extension{false};
+    bool mismatch_terminal{false};
+
+    for (unsigned i{0}; i < frame_count; ++i) {
+        uint8_t tag;
+        if (!reader.ReadU8(tag) || tag > 1) return std::nullopt;
+        if (previous_extension && tag != 0) return std::nullopt;
+
+        ProofFrame frame;
+        frame.depth = depth;
+        if (tag == 0) {
+            frame.kind = NodeKind::BRANCH;
+            if (depth >= 256 || !reader.ReadHash(frame.sibling_hash)
+                || frame.sibling_hash.IsNull()) {
+                return std::nullopt;
+            }
+            ++depth;
+            previous_extension = false;
+        } else {
+            frame.kind = NodeKind::EXTENSION;
+            uint16_t prefix_length;
+            if (!reader.ReadU16(prefix_length) || prefix_length == 0
+                || depth >= 255 || prefix_length > 255 - depth) {
+                return std::nullopt;
+            }
+            std::span<const unsigned char> packed;
+            if (!reader.ReadBytes((prefix_length + 7U) / 8U, packed)) {
+                return std::nullopt;
+            }
+            auto prefix{UnpackPrefix(prefix_length, packed)};
+            if (!prefix || !reader.ReadHash(frame.child_hash)
+                || frame.child_hash.IsNull()) {
+                return std::nullopt;
+            }
+            frame.prefix = std::move(*prefix);
+            const bool matches{MatchesPrefix(requested_key, depth, frame.prefix)};
+            depth += prefix_length;
+            previous_extension = true;
+
+            if (!matches) {
+                if (terminal_kind != 1 || i + 1 != frame_count) {
+                    return std::nullopt;
+                }
+                mismatch_terminal = true;
+            } else if (i + 1 == frame_count) {
+                // A continuing extension must reveal its branch child.
+                return std::nullopt;
+            }
+        }
+        frames.push_back(std::move(frame));
+    }
+
+    if (terminal_kind == 1 && (!mismatch_terminal || !reader.Done())) {
+        return std::nullopt;
+    }
+    if (terminal_kind == 2 && previous_extension) return std::nullopt;
+
+    uint256 current;
+    ProofResult result{ProofStatus::ABSENCE, std::nullopt};
+    if (terminal_kind == 1) {
+        current = frames.back().child_hash;
+    } else {
+        uint256 leaf_key;
+        uint32_t bucket_count;
+        if (!reader.ReadHash(leaf_key) || !reader.ReadU32(bucket_count)
+            || bucket_count == 0 || bucket_count > reader.Remaining() / 36) {
+            return std::nullopt;
+        }
+
+        std::vector<BucketEntry> bucket;
+        bucket.reserve(bucket_count);
+        for (uint32_t i{0}; i < bucket_count; ++i) {
+            uint32_t name_size;
+            std::span<const unsigned char> name;
+            BucketEntry entry;
+            if (!reader.ReadU32(name_size) || !reader.ReadBytes(name_size, name)
+                || !reader.ReadHash(entry.record_hash)) {
+                return std::nullopt;
+            }
+            entry.name.assign(name.begin(), name.end());
+            if (!bucket.empty() && !(bucket.back().name < entry.name)) {
+                return std::nullopt;
+            }
+            bucket.push_back(std::move(entry));
+        }
+
+        for (const auto& frame : frames) {
+            if (frame.kind == NodeKind::BRANCH) {
+                if (KeyBit(leaf_key, frame.depth) != KeyBit(requested_key, frame.depth)) {
+                    return std::nullopt;
+                }
+            } else if (!MatchesPrefix(leaf_key, frame.depth, frame.prefix)) {
+                return std::nullopt;
+            }
+        }
+
+        const auto it{std::lower_bound(
+            bucket.begin(), bucket.end(), raw_name,
+            [](const BucketEntry& entry, const RawName& value) {
+                return entry.name < value;
+            })};
+        const bool name_found{it != bucket.end() && it->name == raw_name};
+        if (leaf_key != requested_key && name_found) return std::nullopt;
+
+        if (leaf_key == requested_key && name_found) {
+            uint32_t body_size;
+            std::span<const unsigned char> body;
+            if (!reader.ReadU32(body_size) || !reader.ReadBytes(body_size, body)
+                || !reader.Done()) {
+                return std::nullopt;
+            }
+            auto record{ParseRecordBody(body, it->record_hash)};
+            if (!record) return std::nullopt;
+            result.status = ProofStatus::INCLUSION;
+            result.record = std::move(*record);
+        } else if (!reader.Done()) {
+            return std::nullopt;
+        }
+        current = HashLeaf(leaf_key, bucket);
+    }
+
+    for (auto it{frames.rbegin()}; it != frames.rend(); ++it) {
+        if (current.IsNull()) return std::nullopt;
+        if (it->kind == NodeKind::EXTENSION) {
+            if (it->child_hash != current) return std::nullopt;
+            current = HashExtension(it->prefix, current);
+        } else {
+            if (KeyBit(requested_key, it->depth)) {
+                current = HashBranch(it->sibling_hash, current);
+            } else {
+                current = HashBranch(current, it->sibling_hash);
+            }
+        }
+    }
+
+    if (current.IsNull() || current != expected_root) return std::nullopt;
+    return result;
+}
+
 } // namespace name_state
