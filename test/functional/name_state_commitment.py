@@ -15,6 +15,7 @@ sys.path.insert (0, str (Path (__file__).resolve ().parents[2]
 from radix_reference import Record, root as radix_root
 
 from test_framework.address import address_to_scriptpubkey
+from test_framework.auxpow import reverseHex
 from test_framework.auxpow_testing import (
   computeAuxpow,
   mineAuxpowBlock,
@@ -30,7 +31,7 @@ from test_framework.messages import (
   uint256_from_compact,
 )
 from test_framework.names import NameTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 
 ACTIVATION_HEIGHT = 501
 NAME_EXPIRATION_DEPTH = 30
@@ -128,6 +129,12 @@ class NameStateCommitmentTest (NameTestFramework):
     block.auxpow.deserialize (BytesIO (bytes.fromhex (auxpow_hex)))
     return block, block_hash
 
+  def submitAuxblock (self, auxblock):
+    target = reverseHex (auxblock["_target"])
+    proof = computeAuxpow (auxblock["hash"], target, True)
+    assert self.node.submitauxblock (auxblock["hash"], proof)
+    return auxblock["hash"]
+
   def rejectCommitmentBlock (self, outputs):
     tip = self.node.getbestblockhash ()
     block, _ = self.buildBlock (outputs)
@@ -188,10 +195,13 @@ class NameStateCommitmentTest (NameTestFramework):
     self.log.info ("Check internal mining and cached AuxPoW submission")
     internal_hash = self.generate (node, 1)[0]
     assert_equal (self.blockCommitment (internal_hash), ZERO32)
-    auxpow_hash = mineAuxpowBlock (node, payout)
+    cached = node.createauxblock (payout)
+    assert_equal (node.createauxblock (payout)["hash"], cached["hash"])
+    auxpow_hash = self.submitAuxblock (cached)
     assert_equal (self.blockCommitment (auxpow_hash), ZERO32)
 
     self.log.info ("Check chained same-block updates and regeneration")
+    stale = node.createauxblock (payout)
     name = "d/state"
     first_new = node.name_new (name)
     second_new = node.name_new (name)
@@ -210,14 +220,26 @@ class NameStateCommitmentTest (NameTestFramework):
     assert_equal (self.blockCommitment (registered_tip),
                   registered_script[7:])
 
+    refreshed = node.createauxblock (payout)
+    assert_equal (refreshed["previousblockhash"], registered_tip)
+    assert refreshed["hash"] != stale["hash"]
+    stale_target = reverseHex (stale["_target"])
+    stale_proof = computeAuxpow (stale["hash"], stale_target, True)
+    assert_raises_rpc_error (-8, "block hash unknown", node.submitauxblock,
+                             stale["hash"], stale_proof)
+    refreshed_hash = self.submitAuxblock (refreshed)
+    assert_equal (self.blockCommitment (refreshed_hash),
+                  registered_script[7:])
+
     self.log.info ("Restore a byte-identical root over a two-block reorg")
+    reorg_tip = node.getbestblockhash ()
     fork_height = node.getblockcount () - 1
     fork_hash = node.getblockhash (fork_height)
     node.invalidateblock (fork_hash)
     assert_equal (node.getblockcount (), fork_height - 1)
     self.checkNextRoot ()
     node.reconsiderblock (fork_hash)
-    assert_equal (node.getbestblockhash (), registered_tip)
+    assert_equal (node.getbestblockhash (), reorg_tip)
     _, restored_script = self.checkNextRoot ()
     assert_equal (restored_script, registered_script)
 
