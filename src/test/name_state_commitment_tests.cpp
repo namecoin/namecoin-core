@@ -46,7 +46,8 @@ Record ReadRecord(const UniValue& value)
         Txid::FromUint256(HashFromRawHex(value["txid_raw"].get_str())),
         value["vout"].getInt<uint32_t>()};
     record.value = FromHex(value["value"].get_str());
-    record.owner_script = FromHex(value["owner_script"].get_str());
+    const auto owner_script{FromHex(value["owner_script"].get_str())};
+    record.owner_script.assign(owner_script.begin(), owner_script.end());
     BOOST_CHECK_EQUAL(record.update_outpoint.hash.GetHex(), value["txid_display"].get_str());
     return record;
 }
@@ -59,8 +60,9 @@ Record MakeRecord(uint32_t seed)
     record.update_height = 1000 + seed;
     record.update_outpoint = COutPoint{Txid::FromUint256(txid), seed};
     record.value = {0, static_cast<unsigned char>(seed), 0xff};
-    record.owner_script = {0x6a, 2, static_cast<unsigned char>(seed),
-                           static_cast<unsigned char>(seed >> 8)};
+    const RawName owner_script{0x6a, 2, static_cast<unsigned char>(seed),
+                               static_cast<unsigned char>(seed >> 8)};
+    record.owner_script.assign(owner_script.begin(), owner_script.end());
     return record;
 }
 
