@@ -206,7 +206,17 @@ BOOST_AUTO_TEST_CASE(insertion_deletion_permutations_and_snapshots)
         std::shuffle(deletion_order.begin(), deletion_order.end(), rng);
         RadixTree tree{snapshot};
         for (const auto& name : obsolete) BOOST_REQUIRE(tree.Set(name, MakeRecord(200)));
-        for (const unsigned i : deletion_order) BOOST_REQUIRE(tree.Erase(obsolete[i]));
+        BOOST_REQUIRE_EQUAL(tree.Size(), 36U);
+        for (unsigned deleted{0}; deleted < deletion_order.size(); ++deleted) {
+            const unsigned i{deletion_order[deleted]};
+            BOOST_TEST_CONTEXT("round " << round << ", deletion " << deleted << ", obsolete " << i) {
+                BOOST_REQUIRE(tree.Find(obsolete[i]));
+                BOOST_REQUIRE(tree.Erase(obsolete[i]));
+                BOOST_CHECK(!tree.Find(obsolete[i]));
+                BOOST_CHECK_EQUAL(tree.Size(), 35U - deleted);
+                BOOST_CHECK_EQUAL(snapshot.Size(), 24U);
+            }
+        }
         BOOST_CHECK_EQUAL(tree.GetRoot().GetHex(), snapshot_root.GetHex());
         BOOST_CHECK_EQUAL(tree.Size(), 24U);
     }
