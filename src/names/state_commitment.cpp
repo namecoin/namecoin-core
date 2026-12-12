@@ -560,8 +560,8 @@ std::optional<std::vector<bool>> UnpackPrefix(
         return std::nullopt;
     }
     if (bit_length % 8 != 0) {
-        const unsigned unused{8 - bit_length % 8};
-        const unsigned char mask{(1U << unused) - 1U};
+        const unsigned unused{8U - static_cast<unsigned>(bit_length % 8)};
+        const unsigned char mask{static_cast<unsigned char>((1U << unused) - 1U)};
         if ((packed.back() & mask) != 0) return std::nullopt;
     }
 
