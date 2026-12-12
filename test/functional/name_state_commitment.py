@@ -12,7 +12,7 @@ import sys
 sys.path.insert (0, str (Path (__file__).resolve ().parents[2]
                          / "contrib" / "name-state-commitment"))
 
-from radix_reference import Record, root as radix_root
+from radix_reference import Record, root as radix_root  # type: ignore[import-not-found]
 
 from test_framework.address import address_to_scriptpubkey
 from test_framework.auxpow import reverseHex

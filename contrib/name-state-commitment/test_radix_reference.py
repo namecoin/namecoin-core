@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 The Namecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
 import json
 from pathlib import Path
 import random
@@ -84,7 +87,9 @@ class RadixReferenceTest(unittest.TestCase):
 
     def test_collision_bucket(self):
         records = {b"d/z": record(1), b"d/a": record(2), b"d/m": record(3)}
-        collision_hash = lambda _: bytes(32)
+        def collision_hash(_):
+            return bytes(32)
+
         expected = root(records, collision_hash)
         for name, value in records.items():
             self.assertEqual(verify(prove(records, name, collision_hash), name, expected, collision_hash), value)
@@ -96,7 +101,9 @@ class RadixReferenceTest(unittest.TestCase):
             b"one": bytes((1,)) + bytes(31),
         }
         query = b"query"
-        key_hash = lambda name: keys.get(name, bytes((2,)) + bytes(31))
+        def key_hash(name):
+            return keys.get(name, bytes((2,)) + bytes(31))
+
         records = {name: record(index) for index, name in enumerate(keys)}
         expected = root(records, key_hash)
         proof = prove(records, query, key_hash)

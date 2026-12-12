@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 The Namecoin Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Independent reference model for the experimental NMC1 radix format.
 
 This is consensus-review tooling, not a production proof server.  It deliberately
