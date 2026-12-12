@@ -15,6 +15,7 @@
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <names/main.h>
+#include <names/state_commitment_validation.h>
 #include <node/blockstorage.h>
 #include <node/mining_args.h>
 #include <node/mining_types.h>
@@ -89,7 +90,12 @@ int64_t UpdateTime(CBlockHeader* pblock, const Consensus::Params& consensusParam
 void RegenerateCommitments(CBlock& block, ChainstateManager& chainman)
 {
     CMutableTransaction tx{*block.vtx.at(0)};
-    tx.vout.erase(tx.vout.begin() + GetWitnessCommitmentIndex(block));
+    if (const int witness_index{GetWitnessCommitmentIndex(block)}; witness_index != NO_WITNESS_COMMITMENT) {
+        tx.vout.erase(tx.vout.begin() + witness_index);
+    }
+    tx.vout.erase(std::remove_if(tx.vout.begin(), tx.vout.end(),
+                                 name_state::IsNameStateCommitmentCandidate),
+                  tx.vout.end());
     block.vtx.at(0) = MakeTransactionRef(tx);
 
     const CBlockIndex* prev_block = WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(block.hashPrevBlock));
@@ -223,6 +229,15 @@ util::NotNullUniquePtr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     if (const int witness_index = GetWitnessCommitmentIndex(*pblock); witness_index != NO_WITNESS_COMMITMENT) {
         Assert(witness_index >= 0 && static_cast<size_t>(witness_index) < final_coinbase->vout.size());
         coinbase_tx.required_outputs.push_back(final_coinbase->vout[witness_index]);
+    }
+    if (nHeight >= chainparams.GetConsensus().nNameStateCommitmentHeight) {
+        const auto name_commitment{name_state::CheckNameStateCommitment(*pblock)};
+        Assert(name_commitment.status == name_state::CommitmentStatus::VALID);
+        for (const CTxOut& output : final_coinbase->vout) {
+            if (name_state::IsNameStateCommitmentCandidate(output)) {
+                coinbase_tx.required_outputs.push_back(output);
+            }
+        }
     }
 
     LogDebug(BCLog::MINING, "CreateNewBlock(): block weight: %u txs: %u fees: %ld sigops %d\n", GetBlockWeight(*pblock), nBlockTx, nFees, nBlockSigOpsCost);

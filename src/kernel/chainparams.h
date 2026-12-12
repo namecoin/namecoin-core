@@ -184,6 +184,7 @@ public:
         DeploymentOptions dep_opts{};
         bool fastprune{false};
         bool enforce_bip94{false};
+        std::optional<int> name_state_commitment_height{};
     };
 
     struct MainNetOptions {

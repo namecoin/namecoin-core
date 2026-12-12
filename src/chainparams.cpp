@@ -120,6 +120,15 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
 
+    if (args.IsArgSet("-namestateactivationheight")) {
+        const auto value{args.GetArg("-namestateactivationheight")};
+        const auto height{ToIntegral<int32_t>(value)};
+        if (!height || *height <= 0 || *height >= std::numeric_limits<int>::max()) {
+            throw std::runtime_error("Invalid height for -namestateactivationheight; expected 1..INT_MAX-1");
+        }
+        options.name_state_commitment_height = *height;
+    }
+
     HandleDeploymentArgs(args, options.dep_opts);
 }
 

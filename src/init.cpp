@@ -1237,6 +1237,10 @@ bool AppInitParameterInteraction(const ArgsManager& args)
         }
     }
 
+    if (chainparams.GetChainType() != ChainType::REGTEST && args.IsArgSet("-namestateactivationheight")) {
+        return InitError(_("The -namestateactivationheight option may only be used on regtest."));
+    }
+
     // Also report errors from parsing before daemonization
     {
         kernel::Notifications notifications{};

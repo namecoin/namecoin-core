@@ -67,6 +67,7 @@ add_executable(test_namecoin
   multisig_tests.cpp
   name_tests.cpp
   name_state_commitment_tests.cpp
+  name_state_commitment_validation_tests.cpp
   name_applications_tests.cpp
   name_mempool_tests.cpp
   bip328_tests.cpp

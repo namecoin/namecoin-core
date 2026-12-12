@@ -137,6 +137,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   names/common.cpp
   names/encoding.cpp
   names/state_commitment.cpp
+  names/state_commitment_validation.cpp
   net_permissions.cpp
   net_types.cpp
   netaddress.cpp
