@@ -122,7 +122,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
 
     if (args.IsArgSet("-namestateactivationheight")) {
         const auto value{args.GetArg("-namestateactivationheight")};
-        const auto height{ToIntegral<int32_t>(value)};
+        const auto height{ToIntegral<int32_t>(*value)};
         if (!height || *height <= 0 || *height >= std::numeric_limits<int>::max()) {
             throw std::runtime_error("Invalid height for -namestateactivationheight; expected 1..INT_MAX-1");
         }
