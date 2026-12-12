@@ -396,21 +396,46 @@ bool TestKeyBit(const uint256& key, unsigned depth)
 
 using ReferenceEntries = std::vector<std::pair<RawName, Record>>;
 using ReferenceGroups = std::map<uint256, ReferenceEntries>;
+using ReferenceRawBucket = std::vector<std::pair<RawName, uint256>>;
+
+void TestAppendLeafBody(
+    std::vector<unsigned char>& out, const uint256& key,
+    const ReferenceRawBucket& entries)
+{
+    TestAppendHash(out, key);
+    TestAppendU32(out, entries.size());
+    for (const auto& [name, record_hash] : entries) {
+        TestAppendU32(out, name.size());
+        out.insert(out.end(), name.begin(), name.end());
+        TestAppendHash(out, record_hash);
+    }
+}
+
+uint256 ReferenceRawLeafHash(const uint256& key, const ReferenceRawBucket& entries)
+{
+    std::vector<unsigned char> body;
+    TestAppendLeafBody(body, key, entries);
+    return TestTaggedHash("NMC1LEAF", body);
+}
+
+std::vector<unsigned char> ReferenceLeafProof(
+    const uint256& key, const ReferenceRawBucket& entries)
+{
+    std::vector<unsigned char> proof{1, 2, 0, 0};
+    TestAppendLeafBody(proof, key, entries);
+    return proof;
+}
 
 uint256 ReferenceLeafHash(const uint256& key, ReferenceEntries entries)
 {
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
         return a.first < b.first;
     });
-    std::vector<unsigned char> body;
-    TestAppendHash(body, key);
-    TestAppendU32(body, entries.size());
+    ReferenceRawBucket bucket;
     for (const auto& [name, record] : entries) {
-        TestAppendU32(body, name.size());
-        body.insert(body.end(), name.begin(), name.end());
-        TestAppendHash(body, name_state::HashRecord(record));
+        bucket.emplace_back(name, name_state::HashRecord(record));
     }
-    return TestTaggedHash("NMC1LEAF", body);
+    return ReferenceRawLeafHash(key, bucket);
 }
 
 uint256 ReferenceExtensionHash(const std::vector<bool>& prefix, const uint256& child)
@@ -552,6 +577,202 @@ BOOST_AUTO_TEST_CASE(naive_map_differential_randomized)
         BOOST_CHECK(tree.Empty());
         BOOST_CHECK(tree.GetRoot().IsNull());
     }
+}
+
+BOOST_AUTO_TEST_CASE(malformed_envelopes_and_root_valid_paths)
+{
+    const RawName present{'a'}, query{'q'};
+    const ReferenceRawBucket bucket{{present, name_state::HashRecord(MakeRecord(1))}};
+    const uint256 leaf_key{uint256::ZERO};
+    const uint256 leaf{ReferenceRawLeafHash(leaf_key, bucket)};
+    const auto leaf_proof{ReferenceLeafProof(leaf_key, bucket)};
+    const auto valid{name_state::VerifyProof(leaf, query, leaf_proof, ZeroKey)};
+    BOOST_REQUIRE(valid);
+    BOOST_CHECK(valid->status == ProofStatus::ABSENCE);
+
+    // Every proper prefix of a nonempty proof is truncated, never absence.
+    for (size_t size{0}; size < leaf_proof.size(); ++size) {
+        BOOST_TEST_CONTEXT("truncated leaf proof size " << size) {
+            BOOST_CHECK(!name_state::VerifyProof(
+                leaf, query, std::span<const unsigned char>{leaf_proof}.first(size), ZeroKey));
+        }
+    }
+    for (const unsigned char trailing : {0, 1}) {
+        auto proof{leaf_proof};
+        proof.push_back(trailing);
+        BOOST_CHECK(!name_state::VerifyProof(leaf, query, proof, ZeroKey));
+    }
+
+    auto bad_version{leaf_proof};
+    bad_version[0] = 2;
+    BOOST_CHECK(!name_state::VerifyProof(leaf, query, bad_version, ZeroKey));
+    auto bad_terminal{leaf_proof};
+    bad_terminal[1] = 3;
+    BOOST_CHECK(!name_state::VerifyProof(leaf, query, bad_terminal, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(
+        uint256::ZERO, query, std::vector<unsigned char>{1, 0, 1, 1}, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(
+        leaf, query, std::vector<unsigned char>{1, 0, 0, 0}, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(
+        uint256::ZERO, query, std::vector<unsigned char>{1, 0, 1, 0}, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(
+        uint256::ZERO, query, std::vector<unsigned char>{1, 0, 0, 0, 0}, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(
+        uint256::ZERO, query, std::vector<unsigned char>{1, 1, 0, 0}, ZeroKey));
+
+    const auto append_terminal{[&](std::vector<unsigned char>& proof) {
+        proof.insert(proof.end(), leaf_proof.begin() + 4, leaf_proof.end());
+    }};
+    const auto append_extension{[](std::vector<unsigned char>& proof,
+                                   uint16_t bit_length,
+                                   const std::vector<unsigned char>& packed,
+                                   const uint256& child) {
+        proof.push_back(1);
+        TestAppendU16(proof, bit_length);
+        proof.insert(proof.end(), packed.begin(), packed.end());
+        TestAppendHash(proof, child);
+    }};
+
+    // A normal branch and terminal leaf are the positive path control.
+    const uint256 sibling{KeyWithFirstByte(0x42)};
+    const uint256 branch_root{ReferenceBranchHash(leaf, sibling)};
+    std::vector<unsigned char> branch_proof{1, 2, 1, 0, 0};
+    TestAppendHash(branch_proof, sibling);
+    append_terminal(branch_proof);
+    BOOST_REQUIRE(name_state::VerifyProof(branch_root, query, branch_proof, ZeroKey));
+    auto unknown_tag{branch_proof};
+    unknown_tag[4] = 2;
+    BOOST_CHECK(!name_state::VerifyProof(branch_root, query, unknown_tag, ZeroKey));
+
+    // The malformed roots below are recomputed from the supplied shapes.
+    // An extension chain would otherwise recompute to this exact root.
+    const uint256 inner_extension{ReferenceExtensionHash({0}, branch_root)};
+    const uint256 outer_extension{ReferenceExtensionHash({0}, inner_extension)};
+    std::vector<unsigned char> chain_proof{1, 2, 3, 0};
+    append_extension(chain_proof, 1, {0}, inner_extension);
+    append_extension(chain_proof, 1, {0}, branch_root);
+    chain_proof.push_back(0);
+    TestAppendHash(chain_proof, sibling);
+    append_terminal(chain_proof);
+    BOOST_CHECK(!name_state::VerifyProof(outer_extension, query, chain_proof, ZeroKey));
+
+    // A continuing extension must reveal a branch, not a terminal leaf.
+    const uint256 unary_extension{ReferenceExtensionHash({0}, leaf)};
+    std::vector<unsigned char> extension_leaf_proof{1, 2, 1, 0};
+    append_extension(extension_leaf_proof, 1, {0}, leaf);
+    append_terminal(extension_leaf_proof);
+    BOOST_CHECK(!name_state::VerifyProof(
+        unary_extension, query, extension_leaf_proof, ZeroKey));
+
+    // A zero sibling is invalid even when its hash is committed by the root.
+    const uint256 right_key{KeyWithFirstByte(0x80)};
+    const uint256 right_leaf{ReferenceRawLeafHash(right_key, bucket)};
+    const uint256 zero_child_root{ReferenceBranchHash(uint256::ZERO, right_leaf)};
+    std::vector<unsigned char> zero_child_proof{1, 2, 1, 0, 0};
+    TestAppendHash(zero_child_proof, uint256::ZERO);
+    const auto right_leaf_proof{ReferenceLeafProof(right_key, bucket)};
+    zero_child_proof.insert(
+        zero_child_proof.end(), right_leaf_proof.begin() + 4, right_leaf_proof.end());
+    const KeyFunction right_keys{[right_key](std::span<const unsigned char>) {
+        return right_key;
+    }};
+    BOOST_CHECK(!name_state::VerifyProof(
+        zero_child_root, query, zero_child_proof, right_keys));
+
+    // Positive extension-mismatch control, followed by noncanonical padding.
+    const uint256 opaque_child{KeyWithFirstByte(0x24)};
+    const uint256 mismatch_root{ReferenceExtensionHash({1, 0, 0}, opaque_child)};
+    std::vector<unsigned char> mismatch_proof{1, 1, 1, 0};
+    append_extension(mismatch_proof, 3, {0x80}, opaque_child);
+    const auto mismatch{name_state::VerifyProof(mismatch_root, query, mismatch_proof, ZeroKey)};
+    BOOST_REQUIRE(mismatch);
+    BOOST_CHECK(mismatch->status == ProofStatus::ABSENCE);
+
+    std::vector<unsigned char> padding_body;
+    TestAppendU16(padding_body, 3);
+    padding_body.push_back(0x81);
+    TestAppendHash(padding_body, opaque_child);
+    const uint256 padding_root{TestTaggedHash("NMC1EXTN", padding_body)};
+    auto bad_padding{mismatch_proof};
+    bad_padding[7] = 0x81;
+    BOOST_CHECK(!name_state::VerifyProof(padding_root, query, bad_padding, ZeroKey));
+    auto mismatch_trailing{mismatch_proof};
+    mismatch_trailing.push_back(0);
+    BOOST_CHECK(!name_state::VerifyProof(mismatch_root, query, mismatch_trailing, ZeroKey));
+
+    auto matching_mismatch{mismatch_proof};
+    matching_mismatch[7] = 0;
+    const uint256 matching_root{ReferenceExtensionHash({0, 0, 0}, opaque_child)};
+    BOOST_CHECK(!name_state::VerifyProof(matching_root, query, matching_mismatch, ZeroKey));
+
+    const uint256 empty_prefix_root{ReferenceExtensionHash({}, opaque_child)};
+    std::vector<unsigned char> empty_prefix_proof{1, 1, 1, 0};
+    append_extension(empty_prefix_proof, 0, {}, opaque_child);
+    BOOST_CHECK(!name_state::VerifyProof(
+        empty_prefix_root, query, empty_prefix_proof, ZeroKey));
+
+    const uint256 zero_extension_root{ReferenceExtensionHash({1}, uint256::ZERO)};
+    std::vector<unsigned char> zero_extension_proof{1, 1, 1, 0};
+    append_extension(zero_extension_proof, 1, {0x80}, uint256::ZERO);
+    BOOST_CHECK(!name_state::VerifyProof(
+        zero_extension_root, query, zero_extension_proof, ZeroKey));
+
+    // A 256-bit extension would put its required branch child beyond depth 255.
+    std::vector<unsigned char> packed_256(32, 0);
+    packed_256[0] = 0x80;
+    std::vector<unsigned char> depth_body;
+    TestAppendU16(depth_body, 256);
+    depth_body.insert(depth_body.end(), packed_256.begin(), packed_256.end());
+    TestAppendHash(depth_body, opaque_child);
+    const uint256 excessive_depth_root{TestTaggedHash("NMC1EXTN", depth_body)};
+    std::vector<unsigned char> excessive_depth_proof{1, 1, 1, 0};
+    append_extension(excessive_depth_proof, 256, packed_256, opaque_child);
+    BOOST_CHECK(!name_state::VerifyProof(
+        excessive_depth_root, query, excessive_depth_proof, ZeroKey));
+}
+
+BOOST_AUTO_TEST_CASE(malformed_root_valid_collision_buckets)
+{
+    const RawName first{0x01}, second{0x02}, query{0x03};
+    const uint256 first_hash{name_state::HashRecord(MakeRecord(1))};
+    const uint256 second_hash{name_state::HashRecord(MakeRecord(2))};
+    const ReferenceRawBucket sorted{{first, first_hash}, {second, second_hash}};
+
+    const auto valid_proof{ReferenceLeafProof(uint256::ZERO, sorted)};
+    const uint256 valid_root{ReferenceRawLeafHash(uint256::ZERO, sorted)};
+    const auto valid{name_state::VerifyProof(valid_root, query, valid_proof, ZeroKey)};
+    BOOST_REQUIRE(valid);
+    BOOST_CHECK(valid->status == ProofStatus::ABSENCE);
+
+    const ReferenceRawBucket unsorted{{second, second_hash}, {first, first_hash}};
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRawLeafHash(uint256::ZERO, unsorted), query,
+        ReferenceLeafProof(uint256::ZERO, unsorted), ZeroKey));
+    const ReferenceRawBucket duplicate{{first, first_hash}, {first, second_hash}};
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRawLeafHash(uint256::ZERO, duplicate), query,
+        ReferenceLeafProof(uint256::ZERO, duplicate), ZeroKey));
+    const ReferenceRawBucket empty;
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRawLeafHash(uint256::ZERO, empty), query,
+        ReferenceLeafProof(uint256::ZERO, empty), ZeroKey));
+
+    // The requested raw name cannot prove absence under a different key.
+    const uint256 different_key{KeyWithFirstByte(1)};
+    const ReferenceRawBucket requested_entry{{query, first_hash}};
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRawLeafHash(different_key, requested_entry), query,
+        ReferenceLeafProof(different_key, requested_entry), ZeroKey));
+
+    // Omitting a colliding entry cannot turn an inclusion into an absence.
+    const ReferenceRawBucket omitted{{second, second_hash}};
+    BOOST_CHECK(!name_state::VerifyProof(
+        valid_root, first, ReferenceLeafProof(uint256::ZERO, omitted), ZeroKey));
+
+    auto impossible_count{valid_proof};
+    impossible_count.resize(4 + 32);
+    TestAppendU32(impossible_count, 0xffffffffU);
+    BOOST_CHECK(!name_state::VerifyProof(valid_root, query, impossible_count, ZeroKey));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
