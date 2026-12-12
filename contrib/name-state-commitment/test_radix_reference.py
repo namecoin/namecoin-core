@@ -39,6 +39,36 @@ class RadixReferenceTest(unittest.TestCase):
         self.assertEqual(verify(prove(records, b"d/alice"), b"d/alice", root(records)), records[b"d/alice"])
         self.assertIsNone(verify(prove(records, b"d/nobody"), b"d/nobody", root(records)))
 
+    def test_core_cpp_vectors(self):
+        vector_path = (
+            Path(__file__).resolve().parents[2]
+            / "src/test/data/name_state_radix_vectors.json"
+        )
+        vectors = json.loads(vector_path.read_text())
+        for vector in vectors:
+            with self.subTest(vector=vector["label"]):
+                records = {}
+                for entry in vector["entries"]:
+                    data = entry["record"]
+                    outpoint = (
+                        bytes.fromhex(data["txid_raw"])
+                        + data["vout"].to_bytes(4, "little")
+                    )
+                    records[bytes.fromhex(entry["name"])] = Record(
+                        data["update_height"],
+                        outpoint,
+                        bytes.fromhex(data["value"]),
+                        bytes.fromhex(data["owner_script"]),
+                    )
+                key_hash = (lambda _: bytes(32)) if vector["key_mode"] == "zero" else sha256d
+                expected_root = root(records, key_hash)
+                self.assertEqual(expected_root.hex(), vector["root"])
+                query = bytes.fromhex(vector["query"])
+                expected_proof = prove(records, query, key_hash)
+                self.assertEqual(expected_proof.hex(), vector["proof"])
+                result = verify(bytes.fromhex(vector["proof"]), query, expected_root, key_hash)
+                self.assertEqual(result is not None, vector["included"])
+
     def test_permutation_and_differential_proofs(self):
         rng = random.Random(0x4E4D4331)
         records = {f"d/name-{index}".encode(): record(index % 10) for index in range(80)}
