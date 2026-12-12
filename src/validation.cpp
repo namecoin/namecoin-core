@@ -4446,6 +4446,19 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         }
     }
 
+    // Check the structural NMC1 rules here as well as in ConnectBlock.  This
+    // rejects malformed blocks during ordinary contextual validation, while
+    // ConnectBlock remains responsible for the parent-state root and for
+    // reindex-chainstate, which skips this function.
+    if (nHeight >= chainman.GetConsensus().nNameStateCommitmentHeight) {
+        const auto commitment{name_state::CheckNameStateCommitment(block)};
+        if (commitment.status != name_state::CommitmentStatus::VALID) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 "bad-name-state-commitment",
+                                 "invalid NMC1 coinbase commitment structure");
+        }
+    }
+
     // Validation for witness commitments.
     // * We compute the witness hash (which is the hash including witnesses) of all the block's transactions, except the
     //   coinbase (where 0x0000....0000 is used instead).

@@ -89,16 +89,21 @@ int64_t UpdateTime(CBlockHeader* pblock, const Consensus::Params& consensusParam
 
 void RegenerateCommitments(CBlock& block, ChainstateManager& chainman)
 {
+    const CBlockIndex* prev_block = WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(block.hashPrevBlock));
+    const bool name_state_active{prev_block
+        && prev_block->nHeight + 1 >= chainman.GetParams().GetConsensus().nNameStateCommitmentHeight};
+
     CMutableTransaction tx{*block.vtx.at(0)};
     if (const int witness_index{GetWitnessCommitmentIndex(block)}; witness_index != NO_WITNESS_COMMITMENT) {
         tx.vout.erase(tx.vout.begin() + witness_index);
     }
-    tx.vout.erase(std::remove_if(tx.vout.begin(), tx.vout.end(),
-                                 name_state::IsNameStateCommitmentCandidate),
-                  tx.vout.end());
+    if (name_state_active) {
+        tx.vout.erase(std::remove_if(tx.vout.begin(), tx.vout.end(),
+                                     name_state::IsNameStateCommitmentCandidate),
+                      tx.vout.end());
+    }
     block.vtx.at(0) = MakeTransactionRef(tx);
 
-    const CBlockIndex* prev_block = WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(block.hashPrevBlock));
     chainman.GenerateCoinbaseCommitment(block, prev_block);
 
     block.hashMerkleRoot = BlockMerkleRoot(block);
