@@ -426,6 +426,39 @@ std::vector<unsigned char> ReferenceLeafProof(
     return proof;
 }
 
+std::vector<unsigned char> TestRecordBody(const Record& record)
+{
+    std::vector<unsigned char> body;
+    TestAppendU32(body, record.update_height);
+    TestAppendHash(body, record.update_outpoint.hash.ToUint256());
+    TestAppendU32(body, record.update_outpoint.n);
+    TestAppendU32(body, record.value.size());
+    body.insert(body.end(), record.value.begin(), record.value.end());
+    TestAppendU32(body, record.owner_script.size());
+    body.insert(body.end(), record.owner_script.begin(), record.owner_script.end());
+    return body;
+}
+
+uint256 TestRecordBodyHash(const std::vector<unsigned char>& body)
+{
+    return TestTaggedHash("NMC1RCRD", body);
+}
+
+std::vector<unsigned char> ReferenceRecordProof(
+    const uint256& key, const RawName& name, const std::vector<unsigned char>& body)
+{
+    auto proof{ReferenceLeafProof(key, {{name, TestRecordBodyHash(body)}})};
+    TestAppendU32(proof, body.size());
+    proof.insert(proof.end(), body.begin(), body.end());
+    return proof;
+}
+
+uint256 ReferenceRecordRoot(
+    const uint256& key, const RawName& name, const std::vector<unsigned char>& body)
+{
+    return ReferenceRawLeafHash(key, {{name, TestRecordBodyHash(body)}});
+}
+
 uint256 ReferenceLeafHash(const uint256& key, ReferenceEntries entries)
 {
     std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
@@ -773,6 +806,109 @@ BOOST_AUTO_TEST_CASE(malformed_root_valid_collision_buckets)
     impossible_count.resize(4 + 32);
     TestAppendU32(impossible_count, 0xffffffffU);
     BOOST_CHECK(!name_state::VerifyProof(valid_root, query, impossible_count, ZeroKey));
+}
+
+BOOST_AUTO_TEST_CASE(strict_record_preimages_and_proof_limits)
+{
+    const RawName name{'n'}, absent{'a'};
+    const Record record{MakeRecord(7)};
+    const auto body{TestRecordBody(record)};
+    BOOST_CHECK_EQUAL(
+        name_state::HashRecord(record).GetHex(), TestRecordBodyHash(body).GetHex());
+    const uint256 root{ReferenceRecordRoot(uint256::ZERO, name, body)};
+    const auto proof{ReferenceRecordProof(uint256::ZERO, name, body)};
+    const auto valid{name_state::VerifyProof(root, name, proof, ZeroKey)};
+    BOOST_REQUIRE(valid);
+    BOOST_REQUIRE(valid->status == ProofStatus::INCLUSION);
+    BOOST_REQUIRE(valid->record);
+    BOOST_CHECK(*valid->record == record);
+
+    // A present bucket entry must have exactly one complete record preimage.
+    for (size_t size{0}; size < proof.size(); ++size) {
+        BOOST_TEST_CONTEXT("truncated inclusion proof size " << size) {
+            BOOST_CHECK(!name_state::VerifyProof(
+                root, name, std::span<const unsigned char>{proof}.first(size), ZeroKey));
+        }
+    }
+    auto trailing{proof};
+    trailing.push_back(0);
+    BOOST_CHECK(!name_state::VerifyProof(root, name, trailing, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(root, absent, proof, ZeroKey));
+    BOOST_CHECK(!name_state::VerifyProof(
+        root, name, ReferenceLeafProof(
+                        uint256::ZERO, {{name, TestRecordBodyHash(body)}}), ZeroKey));
+
+    auto wrong_record{proof};
+    wrong_record.back() ^= 1;
+    BOOST_CHECK(!name_state::VerifyProof(root, name, wrong_record, ZeroKey));
+    auto impossible_outer_length{proof};
+    const size_t outer_length_offset{proof.size() - body.size() - 4};
+    for (unsigned i{0}; i < 4; ++i) impossible_outer_length[outer_length_offset + i] = 0xff;
+    BOOST_CHECK(!name_state::VerifyProof(root, name, impossible_outer_length, ZeroKey));
+
+    // Recompute both the record commitment and root for malformed bodies. This
+    // distinguishes strict body parsing from an unrelated root mismatch.
+    for (size_t size{0}; size < body.size(); ++size) {
+        const std::vector<unsigned char> truncated{body.begin(), body.begin() + size};
+        BOOST_TEST_CONTEXT("root-valid truncated record body size " << size) {
+            BOOST_CHECK(!name_state::VerifyProof(
+                ReferenceRecordRoot(uint256::ZERO, name, truncated), name,
+                ReferenceRecordProof(uint256::ZERO, name, truncated), ZeroKey));
+        }
+    }
+    auto body_trailing{body};
+    body_trailing.push_back(0);
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRecordRoot(uint256::ZERO, name, body_trailing), name,
+        ReferenceRecordProof(uint256::ZERO, name, body_trailing), ZeroKey));
+
+    auto huge_value_length{body};
+    for (unsigned i{0}; i < 4; ++i) huge_value_length[40 + i] = 0xff;
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRecordRoot(uint256::ZERO, name, huge_value_length), name,
+        ReferenceRecordProof(uint256::ZERO, name, huge_value_length), ZeroKey));
+    auto huge_script_length{body};
+    const size_t script_length_offset{44 + record.value.size()};
+    for (unsigned i{0}; i < 4; ++i) huge_script_length[script_length_offset + i] = 0xff;
+    BOOST_CHECK(!name_state::VerifyProof(
+        ReferenceRecordRoot(uint256::ZERO, name, huge_script_length), name,
+        ReferenceRecordProof(uint256::ZERO, name, huge_script_length), ZeroKey));
+
+    // Empty variable-length fields remain canonical and are not truncations.
+    Record empty_fields{record};
+    empty_fields.value.clear();
+    empty_fields.owner_script.clear();
+    const auto empty_body{TestRecordBody(empty_fields)};
+    const auto empty_result{name_state::VerifyProof(
+        ReferenceRecordRoot(uint256::ZERO, name, empty_body), name,
+        ReferenceRecordProof(uint256::ZERO, name, empty_body), ZeroKey)};
+    BOOST_REQUIRE(empty_result);
+    BOOST_REQUIRE(empty_result->record);
+    BOOST_CHECK(*empty_result->record == empty_fields);
+
+    RadixTree tree{ZeroKey};
+    BOOST_REQUIRE(tree.Set(name, record));
+    const auto small_proof{tree.CreateProof(name)};
+    BOOST_REQUIRE(small_proof);
+    const size_t overhead{small_proof->size() - record.value.size()};
+
+    Record exact_limit{record};
+    exact_limit.value.resize(name_state::MAX_PROOF_BYTES - overhead);
+    BOOST_REQUIRE(tree.Set(name, exact_limit));
+    const auto exact_proof{tree.CreateProof(name)};
+    BOOST_REQUIRE(exact_proof);
+    BOOST_REQUIRE_EQUAL(exact_proof->size(), name_state::MAX_PROOF_BYTES);
+    const auto exact_result{Verify(tree, name, *exact_proof, true)};
+    BOOST_REQUIRE(exact_result);
+    BOOST_REQUIRE(exact_result->record);
+    BOOST_CHECK_EQUAL(exact_result->record->value.size(), exact_limit.value.size());
+
+    Record over_limit{exact_limit};
+    over_limit.value.push_back(0);
+    BOOST_REQUIRE(tree.Set(name, over_limit));
+    BOOST_CHECK(!tree.CreateProof(name));
+    const std::vector<unsigned char> oversize(name_state::MAX_PROOF_BYTES + 1, 0);
+    BOOST_CHECK(!Verify(tree, name, oversize, true));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
