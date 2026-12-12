@@ -4277,7 +4277,7 @@ void ChainstateManager::GenerateCoinbaseCommitment(CBlock& block, const CBlockIn
     }
 
     if (pindexPrev && pindexPrev->nHeight + 1 >= GetParams().GetConsensus().nNameStateCommitmentHeight) {
-        AssertLockHeld(::cs_main);
+        LOCK(::cs_main);
         const auto& coins{ActiveChainstate().CoinsTip()};
         if (coins.GetBestBlock() != pindexPrev->GetBlockHash()) {
             throw std::runtime_error("Cannot mine NMC1 commitment against a non-active parent state");
