@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef H_BITCOIN_NAMES_STATE_COMMITMENT
-#define H_BITCOIN_NAMES_STATE_COMMITMENT
+#ifndef BITCOIN_NAMES_STATE_COMMITMENT_H
+#define BITCOIN_NAMES_STATE_COMMITMENT_H
 
 #include <primitives/transaction.h>
 #include <script/script.h>
@@ -104,4 +104,4 @@ std::optional<ProofResult> VerifyProof(
 
 } // namespace name_state
 
-#endif // H_BITCOIN_NAMES_STATE_COMMITMENT
+#endif // BITCOIN_NAMES_STATE_COMMITMENT_H

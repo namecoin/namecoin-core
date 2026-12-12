@@ -10,6 +10,7 @@
 #include <test/util/setup_common.h>
 #include <univalue.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -69,7 +70,7 @@ Record MakeRecord(uint32_t seed)
 
 RawName MakeName(unsigned i)
 {
-    const std::string name{"d/test-" + std::to_string(i)};
+    const std::string name{"d/test-" + util::ToString(i)};
     return RawName{name.begin(), name.end()};
 }
 

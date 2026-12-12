@@ -2,8 +2,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef H_BITCOIN_NAMES_STATE_COMMITMENT_VALIDATION
-#define H_BITCOIN_NAMES_STATE_COMMITMENT_VALIDATION
+#ifndef BITCOIN_NAMES_STATE_COMMITMENT_VALIDATION_H
+#define BITCOIN_NAMES_STATE_COMMITMENT_VALIDATION_H
 
 #include <names/state_commitment.h>
 #include <primitives/transaction.h>
@@ -54,4 +54,4 @@ CommitmentCheck CheckNameStateCommitment(
 
 } // namespace name_state
 
-#endif // H_BITCOIN_NAMES_STATE_COMMITMENT_VALIDATION
+#endif // BITCOIN_NAMES_STATE_COMMITMENT_VALIDATION_H

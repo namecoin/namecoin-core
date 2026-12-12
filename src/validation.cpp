@@ -2565,7 +2565,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                                    expected_root->GetHex());
                 break;
             case name_state::CommitmentStatus::VALID:
-                assert(false);
+                AssertUnreachable();
             }
             state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
                           "bad-name-state-commitment", detail);

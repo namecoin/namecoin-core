@@ -7,6 +7,7 @@
 #include <crypto/common.h>
 #include <hash.h>
 #include <names/common.h>
+#include <util/check.h>
 
 #include <algorithm>
 #include <cassert>
@@ -284,7 +285,7 @@ const BucketEntry* FindEntry(
             KeyBit(key, depth) ? node->right : node->left,
             key, name, depth + 1);
     }
-    assert(false);
+    AssertUnreachable();
 }
 
 } // anonymous namespace
@@ -413,7 +414,7 @@ bool RadixTree::Set(const RawName& raw_name, const Record& record)
             return MakeBranch(insert(node->left, depth + 1), node->right);
         }
         }
-        assert(false);
+        AssertUnreachable();
     };
 
     m_root = insert(m_root, 0);
@@ -480,7 +481,7 @@ bool RadixTree::Erase(const RawName& raw_name)
             return right ? MakeBranch(other, selected) : MakeBranch(selected, other);
         }
         }
-        assert(false);
+        AssertUnreachable();
     };
 
     m_root = erase(m_root, 0);
