@@ -1117,6 +1117,7 @@ RPCMethod gettransaction();
 RPCMethod abandontransaction();
 RPCMethod rescanblockchain();
 RPCMethod abortrescan();
+RPCMethod rebroadcastwallettx();
 
 // auxpow
 RPCMethod getauxblock();
@@ -1176,6 +1177,7 @@ std::span<const CRPCCommand> GetWalletRPCCommands()
         {"wallet", &loadwallet},
         {"wallet", &lockunspent},
         {"wallet", &migratewallet},
+        {"wallet", &rebroadcastwallettx},
         {"wallet", &rescanblockchain},
         {"wallet", &send},
         {"wallet", &sendmany},
