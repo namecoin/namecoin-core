@@ -744,6 +744,9 @@ public:
         consensus.nAuxpowChainId = 0x0001;
         consensus.fStrictChainId = true;
         consensus.nLegacyBlocksBefore = 0;
+        if (opts.name_state_commitment_height) {
+            consensus.nNameStateCommitmentHeight = *opts.name_state_commitment_height;
+        }
 
         consensus.rules.reset(new Consensus::RegTestConsensus());
 

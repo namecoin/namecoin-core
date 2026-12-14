@@ -32,6 +32,7 @@
 #include <logging/timer.h>
 #include <names/main.h>
 #include <names/mempool.h>
+#include <names/state_commitment_validation.h>
 #include <node/blockstorage.h>
 #include <node/utxo_snapshot.h>
 #include <policy/ephemeral_policy.h>
@@ -2540,6 +2541,41 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     uint256 hashPrevBlock = pindex->pprev == nullptr ? uint256() : pindex->pprev->GetBlockHash();
     assert(hashPrevBlock == view.GetBestBlock());
 
+    if (pindex->nHeight >= params.GetConsensus().nNameStateCommitmentHeight) {
+        assert(pindex->pprev);
+        const auto expected_root{name_state::ComputeActiveNameStateRoot(
+            view, static_cast<unsigned>(pindex->pprev->nHeight))};
+        if (!expected_root) {
+            return state.Error("Failed to construct parent active-name state");
+        }
+
+        const auto commitment{name_state::CheckNameStateCommitment(block, expected_root)};
+        if (commitment.status != name_state::CommitmentStatus::VALID) {
+            std::string detail;
+            switch (commitment.status) {
+            case name_state::CommitmentStatus::MISSING:
+                detail = "missing NMC1 commitment";
+                break;
+            case name_state::CommitmentStatus::DUPLICATE:
+                detail = "duplicate NMC1 commitments";
+                break;
+            case name_state::CommitmentStatus::MALFORMED:
+                detail = "malformed NMC1 commitment";
+                break;
+            case name_state::CommitmentStatus::WRONG_ROOT:
+                detail = strprintf("wrong parent active-name root (actual=%s expected=%s)",
+                                   commitment.root ? commitment.root->GetHex() : "missing",
+                                   expected_root->GetHex());
+                break;
+            case name_state::CommitmentStatus::VALID:
+                AssertUnreachable();
+            }
+            state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                          "bad-name-state-commitment", detail);
+            return false;
+        }
+    }
+
     m_chainman.num_blocks_total++;
 
     // Special case for the genesis block, skipping connection of its transactions
@@ -4242,6 +4278,28 @@ void ChainstateManager::GenerateCoinbaseCommitment(CBlock& block, const CBlockIn
         tx.vout.push_back(out);
         block.vtx[0] = MakeTransactionRef(std::move(tx));
     }
+
+    if (pindexPrev && pindexPrev->nHeight + 1 >= GetParams().GetConsensus().nNameStateCommitmentHeight) {
+        LOCK(::cs_main);
+        const auto& coins{ActiveChainstate().CoinsTip()};
+        if (coins.GetBestBlock() != pindexPrev->GetBlockHash()) {
+            throw std::runtime_error("Cannot mine NMC1 commitment against a non-active parent state");
+        }
+        const auto root{name_state::ComputeActiveNameStateRoot(
+            coins, static_cast<unsigned>(pindexPrev->nHeight))};
+        if (!root) {
+            throw std::runtime_error("Cannot construct parent active-name state for mining");
+        }
+
+        const auto existing{name_state::CheckNameStateCommitment(block, root)};
+        if (existing.status == name_state::CommitmentStatus::MISSING) {
+            CMutableTransaction tx(*block.vtx[0]);
+            tx.vout.push_back(name_state::MakeNameStateCommitmentOutput(*root));
+            block.vtx[0] = MakeTransactionRef(std::move(tx));
+        } else if (existing.status != name_state::CommitmentStatus::VALID) {
+            throw std::runtime_error("Invalid existing NMC1 commitment while mining");
+        }
+    }
     UpdateUncommittedBlockStructures(block, pindexPrev);
 }
 
@@ -4388,6 +4446,19 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         if (block.vtx[0]->vin[0].scriptSig.size() < expect.size() ||
             !std::equal(expect.begin(), expect.end(), block.vtx[0]->vin[0].scriptSig.begin())) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-height", "block height mismatch in coinbase");
+        }
+    }
+
+    // Check the structural NMC1 rules here as well as in ConnectBlock.  This
+    // rejects malformed blocks during ordinary contextual validation, while
+    // ConnectBlock remains responsible for the parent-state root and for
+    // reindex-chainstate, which skips this function.
+    if (nHeight >= chainman.GetConsensus().nNameStateCommitmentHeight) {
+        const auto commitment{name_state::CheckNameStateCommitment(block)};
+        if (commitment.status != name_state::CommitmentStatus::VALID) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS,
+                                 "bad-name-state-commitment",
+                                 "invalid NMC1 coinbase commitment structure");
         }
     }
 

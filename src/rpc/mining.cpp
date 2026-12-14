@@ -31,6 +31,7 @@
 #include <node/mining_args.h>
 #include <node/mining_types.h>
 #include <node/warnings.h>
+#include <names/state_commitment_validation.h>
 #include <policy/feerate.h>
 #include <policy/policy.h>
 #include <pow.h>
@@ -730,6 +731,7 @@ static RPCMethod getblocktemplate()
                 {RPCResult::Type::NUM, "height", "The height of the next block"},
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
+                {RPCResult::Type::STR_HEX, "name_state_commitment", /*optional=*/true, "the required experimental NMC1 parent active-name state commitment for the unmodified block template"},
             }},
         },
         RPCExamples{
@@ -1057,9 +1059,18 @@ static RPCMethod getblocktemplate()
         result.pushKV("signet_challenge", HexStr(consensusParams.signet_challenge));
     }
 
-    if (const auto& coinbase{block_template->m_coinbase_tx}; coinbase.required_outputs.size() > 0) {
-        CHECK_NONFATAL(coinbase.required_outputs.size() == 1); // Only one output is currently expected
-        result.pushKV("default_witness_commitment", HexStr(coinbase.required_outputs[0].scriptPubKey));
+    if (const int witness_index{GetWitnessCommitmentIndex(block_template->block)}; witness_index != NO_WITNESS_COMMITMENT) {
+        result.pushKV("default_witness_commitment",
+                      HexStr(block_template->block.vtx[0]->vout[witness_index].scriptPubKey));
+    }
+    if (pindexPrev->nHeight + 1 >= consensusParams.nNameStateCommitmentHeight) {
+        const auto commitment{name_state::CheckNameStateCommitment(block_template->block)};
+        CHECK_NONFATAL(commitment.status == name_state::CommitmentStatus::VALID);
+        for (const CTxOut& output : block_template->block.vtx[0]->vout) {
+            if (name_state::IsNameStateCommitmentCandidate(output)) {
+                result.pushKV("name_state_commitment", HexStr(output.scriptPubKey));
+            }
+        }
     }
 
     return result;

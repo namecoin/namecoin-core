@@ -445,6 +445,7 @@ BASE_SCRIPTS = [
     'name_reorg.py',
     'name_scanning.py',
     'name_segwit.py',
+    'name_state_commitment.py',
     'name_sendcoins.py',
     'name_txnqueue.py',
     'name_utxo.py',
