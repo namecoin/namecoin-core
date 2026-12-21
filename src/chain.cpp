@@ -4,10 +4,14 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+
+#include <consensus/params.h>
 #include <node/blockstorage.h>
 #include <tinyformat.h>
 #include <util/check.h>
 
+#include <limits>
+#include <utility>
 
 /* Moved here from the header, because we need auxpow and the logic
    becomes more involved.  */
