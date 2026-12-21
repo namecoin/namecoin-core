@@ -2,6 +2,7 @@
 // Licensed under CC0 (Public domain)
 
 #include <test/util/setup_common.h>
+#include <chainparams.h>
 #include <key_io.h>
 #include <util/strencodings.h>
 #include <wallet/rpc/walletnames.h>

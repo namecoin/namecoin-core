@@ -4,6 +4,7 @@
 
 #include <bitcoin-build-config.h>
 
+#include <chainparams.h>
 #include <chainparamsbase.h>
 #include <clientversion.h>
 #include <coins.h>
@@ -23,6 +24,7 @@
 #include <script/script.h>
 #include <script/sign.h>
 #include <script/signingprovider.h>
+#include <script/solver.h>
 #include <univalue.h>
 #include <util/exception.h>
 #include <util/fs.h>

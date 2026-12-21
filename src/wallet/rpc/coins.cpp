@@ -609,7 +609,7 @@ RPCMethod listunspent()
             /* Retrieve and store "current" expiration depth.  We use that later
                to determine, based on confirmations, whether or not names
                are expired.  */
-            filter_coins.name_max_depth = Params().GetConsensus()
+            filter_coins.name_max_depth = chainman.GetParams().GetConsensus()
                 .rules->NameExpirationDepth(chainman.ActiveHeight());
         }
     }

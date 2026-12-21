@@ -12,6 +12,7 @@
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/signingprovider.h>
+#include <script/solver.h>
 #include <sync.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
@@ -87,7 +88,7 @@ static DescriptorScriptPubKeyMan* CreateDescriptor(WalletDescriptor& wallet_desc
     auto spk_manager_res = keystore.AddWalletDescriptor(wallet_desc, keys, /*label=*/"", /*internal=*/false);
     if (!spk_manager_res) return nullptr;
     return &spk_manager_res.value().get();
-};
+}
 
 FUZZ_TARGET(scriptpubkeyman, .init = initialize_spkm)
 {
