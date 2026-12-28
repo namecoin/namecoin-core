@@ -137,6 +137,40 @@ static inline int64_t GetBlockWeight(const CBlock& block)
 {
     return ::GetSerializeSize(TX_NO_WITNESS(block)) * (WITNESS_SCALE_FACTOR - 1) + ::GetSerializeSize(TX_WITH_WITNESS(block));
 }
+
+/** Stripped (without witness) size of a block excluding any AuxPoW payload.
+ *
+ * The AuxPoW is not part of the child block's identity: the child block
+ * hash commits only to the pure header, and AuxPoW verification uses the
+ * parent coinbase txid, so AuxPoW bytes (in particular the parent
+ * coinbase witness) can be padded without changing the child block hash.
+ * Consensus size/weight limits must therefore be computed on the child
+ * block alone (pure header + transactions), so that an overweight AuxPoW
+ * cannot permanently invalidate an honest child block hash.  The full
+ * serialization, including AuxPoW, is still bounded separately as a
+ * DoS limit, but with a non-cacheable rejection result. */
+static inline int64_t GetBlockStrippedSizeExcludingAuxpow(const CBlock& block)
+{
+    int64_t size{::GetSerializeSize(static_cast<const CPureBlockHeader&>(block))};
+    size += GetSizeOfCompactSize(block.vtx.size());
+    for (const auto& tx : block.vtx) {
+        size += ::GetSerializeSize(TX_NO_WITNESS(*tx));
+    }
+    return size;
+}
+
+/** Weight of a block excluding any AuxPoW payload.  See
+ * GetBlockStrippedSizeExcludingAuxpow. */
+static inline int64_t GetBlockWeightExcludingAuxpow(const CBlock& block)
+{
+    int64_t stripped{GetBlockStrippedSizeExcludingAuxpow(block)};
+    int64_t total{::GetSerializeSize(static_cast<const CPureBlockHeader&>(block))};
+    total += GetSizeOfCompactSize(block.vtx.size());
+    for (const auto& tx : block.vtx) {
+        total += ::GetSerializeSize(TX_WITH_WITNESS(*tx));
+    }
+    return stripped * (WITNESS_SCALE_FACTOR - 1) + total;
+}
 static inline int64_t GetTransactionInputWeight(const CTxIn& txin)
 {
     // scriptWitness size is added here because witnesses and txins are split up in segwit serialization.
