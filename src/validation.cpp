@@ -4011,9 +4011,16 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     // Note that witness malleability is checked in ContextualCheckBlock, so no
     // checks that use witness data may be performed here.
 
-    // Size limits
-    if (block.vtx.empty() || block.vtx.size() * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT || ::GetSerializeSize(TX_NO_WITNESS(block)) * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT)
+    // Size limits.  The child block alone (excluding any AuxPoW payload)
+    // must fit: AuxPoW bytes are not part of the child block identity, so
+    // an oversized AuxPoW must not permanently invalidate the child block
+    // hash.  If the child block fits but the full serialization (including
+    // AuxPoW) exceeds the limit, reject this serialization only, with a
+    // non-cacheable result.
+    if (block.vtx.empty() || block.vtx.size() * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT || GetBlockStrippedSizeExcludingAuxpow(block) * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT)
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-length", "size limits failed");
+    if (::GetSerializeSize(TX_NO_WITNESS(block)) * WITNESS_SCALE_FACTOR > MAX_BLOCK_WEIGHT)
+        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blk-length", "size limits failed (AuxPoW too large)");
 
     // First transaction must be coinbase, the rest must not be
     if (block.vtx.empty() || !block.vtx[0]->IsCoinBase())
@@ -4250,8 +4257,16 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     // large by filling up the coinbase witness, which doesn't change
     // the block hash, so we couldn't mark the block as permanently
     // failed).
-    if (GetBlockWeight(block) > MAX_BLOCK_WEIGHT) {
+    // Weight is computed on the child block alone, excluding any AuxPoW
+    // payload, which is not part of the child block identity.  If the
+    // child block fits but the full serialization (including AuxPoW)
+    // exceeds the limit, reject this serialization only, with a
+    // non-cacheable result.
+    if (GetBlockWeightExcludingAuxpow(block) > MAX_BLOCK_WEIGHT) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-weight", strprintf("%s : weight limit failed", __func__));
+    }
+    if (GetBlockWeight(block) > MAX_BLOCK_WEIGHT) {
+        return state.Invalid(BlockValidationResult::BLOCK_MUTATED, "bad-blk-weight", strprintf("%s : weight limit failed (AuxPoW too large)", __func__));
     }
 
     return true;

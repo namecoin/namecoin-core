@@ -411,6 +411,7 @@ BASE_SCRIPTS = [
     'auxpow_mining.py',
     'auxpow_mining.py --segwit',
     'auxpow_invalidpow.py',
+    'auxpow_padded_witness.py',
     'auxpow_zerohash.py',
 ]
 
